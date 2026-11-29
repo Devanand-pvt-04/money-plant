@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Feather from '@expo/vector-icons/Feather';
 import { currencyInfo, dateKey, dateOf, formatMoney, paise, parseMoney, type CurrencyCode, type DateKey, type Paise } from '@money-plant/core';
 import { splitBill, type LedgerTransaction, type SplitMethod, type SplitRow } from '@money-plant/matcher';
+import { CategoryPicker } from '@/components/category-picker';
 import { DateField } from '@/components/date-fields';
 import { formatAmount, formatDate } from '@/components/format';
 import { FormScroll, KeyboardGap } from '@/components/keyboard';
@@ -13,7 +14,7 @@ import { Button, Card, Chip, Chips, ErrorText, Field, Initial, SectionTitle, fig
 import { homeCurrency } from '@/lib/home-currency';
 import { getTransaction } from '@/lib/ledger';
 import { listPeople, type Person } from '@/lib/people';
-import { createSplit, entriesFitting, listItems } from '@/lib/shared';
+import { createItem, createSplit, entriesFitting, listItems } from '@/lib/shared';
 import { errorText } from '@/lib/errors';
 
 const METHODS: { method: SplitMethod; label: string; hint: string }[] = [
@@ -49,7 +50,11 @@ const percentText = (hundredths: number) => `${(hundredths / 100).toFixed(2).rep
  * Split a bill (decision 0027): the total and what it was for, who's in, and
  * how. Everyone has a row, the user too, and the bar at the bottom always
  * says whether it adds up. `?from=<entry id>` splits one of the user's
- * entries; `?person=<id>` starts with that person in.
+ * entries; `?person=<id>` starts with that person in. Who paid (decision
+ * 0040): the user, or one of the people in it; `?payer=<id>` starts with
+ * that person as the payer. When someone else paid, only the user's part is
+ * saved, as a share they owe the payer (SPL-2): what the others owe the payer
+ * is theirs to record.
  */
 /** The bill is from before the app: no payment to link (decision 0032). */
 const BEFORE = 'before';
@@ -58,11 +63,13 @@ export default function SplitBill() {
   const colors = useColors();
   const styles = useStyles();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ from?: string; person?: string }>();
+  const params = useLocalSearchParams<{ from?: string; person?: string; payer?: string }>();
   const [people, setPeople] = useState<Person[]>([]);
   const [recent, setRecent] = useState<Map<string, string>>(new Map());
   const [picked, setPicked] = useState<string[]>(params.person ? [params.person] : []);
-  const [picking, setPicking] = useState(false);
+  const [picking, setPicking] = useState<'people' | 'category' | null>(null);
+  const [payer, setPayer] = useState<string>(params.payer && params.payer === params.person ? params.payer : ME);
+  const [category, setCategory] = useState<{ id: string; name: string } | null>(null);
   const [fromTx, setFromTx] = useState<{ tx: LedgerTransaction; total: Paise; currency: CurrencyCode; account: string } | null>(null);
   const [totalText, setTotalText] = useState('');
   const [reason, setReason] = useState('');
@@ -94,7 +101,7 @@ export default function SplitBill() {
         }
       }
       // Nobody in yet: start with picking people.
-      if (!params.person) setPicking(true);
+      if (!params.person) setPicking('people');
     })();
   }, [params.from, params.person, reloadPeople]);
 
@@ -125,6 +132,15 @@ export default function SplitBill() {
   const result = splitBill(total, method, rows, 0);
   const others = result.parts.slice(1).reduce((a, b) => a + b, 0);
   const othersIn = result.parts.slice(1).filter((p) => p > 0).length;
+  // Someone else paid: only from a bill typed here, since an entry is money the user paid.
+  const theyPaid = !fromTx && payer !== ME && picked.includes(payer);
+  const mine = result.parts[0] ?? 0;
+  const payerFirst = theyPaid ? (nameOf(payer).trim().split(/\s+/)[0] ?? nameOf(payer)) : '';
+
+  // The payer left the split: back to the user paying.
+  useEffect(() => {
+    if (payer !== ME && !picked.includes(payer)) setPayer(ME);
+  }, [payer, picked]);
 
   function choose(next: SplitMethod) {
     setMethod(next);
@@ -138,18 +154,19 @@ export default function SplitBill() {
 
   // The user's entries that could be the bill, when it isn't split from one.
   useEffect(() => {
-    if (fromTx || total <= 0) return setCandidates([]);
+    if (fromTx || theyPaid || total <= 0) return setCandidates([]);
     let live = true;
     entriesFitting({ kind: 'share', flow: 'to_them', amount: paise(total), occurredOn, personId: null }).then((found) => live && setCandidates(found.slice(0, 4)));
     return () => {
       live = false;
     };
-  }, [fromTx, total, occurredOn]);
+  }, [fromTx, theyPaid, total, occurredOn]);
 
   const status = useMemo((): { ok: boolean; text: string } => {
     const money = (n: number) => formatAmount(Math.abs(n), currency);
     switch (result.problem) {
       case null:
+        if (theyPaid) return mine > 0 ? { ok: true, text: `Adds up to ${money(total)}` } : { ok: false, text: 'You have no part in this one' };
         return othersIn === 0 ? { ok: false, text: 'Nobody else owes a part yet' } : { ok: true, text: `Adds up to ${money(total)}` };
       case 'no_total':
         return { ok: false, text: 'Enter the bill total' };
@@ -164,14 +181,23 @@ export default function SplitBill() {
       case 'negative':
         return { ok: false, text: "Someone's part is below zero" };
     }
-  }, [result.problem, result.left, othersIn, total, others, currency]);
+  }, [result.problem, result.left, othersIn, total, others, currency, theyPaid, mine]);
 
   async function save() {
     setError(null);
     if (picked.length === 0) return setError('Pick who you split it with');
     if (!status.ok) return setError(status.text);
+    if (theyPaid && !category) return setError('Pick what your part was for, so it counts in your spending');
     setSaving(true);
     try {
+      if (theyPaid) {
+        const id = await createItem(
+          { personId: payer, kind: 'share', flow: 'to_me', amount: paise(mine), occurredOn, reason: reason.trim() || null },
+          { categoryId: category!.id },
+        );
+        router.replace(`/item/${id}`);
+        return;
+      }
       const shares = picked.map((id, i) => ({ personId: id, amount: result.parts[i + 1]! })).filter((s) => s.amount > 0);
       const ids = await createSplit({ shares, occurredOn, reason: reason.trim() || null }, fromTx ? fromTx.tx.id : linkTo);
       router.replace(`/item/${ids[0]}`);
@@ -234,6 +260,12 @@ export default function SplitBill() {
 
   function sub(key: string, i: number): string | null {
     const part = result.parts[i] ?? 0;
+    if (theyPaid && !(method === 'equally' && out.has(key))) {
+      const money = total > 0 ? `${formatAmount(part, currency)}, ` : '';
+      if (key === ME) return `${money}you owe this to ${payerFirst}`;
+      if (key === payer) return `${money}paid, their own part`;
+      return `${money}between them and ${payerFirst}, not saved by you`;
+    }
     if (method === 'amounts') return key === ME ? 'Your part, what is left' : null;
     if (method === 'equally' && out.has(key)) return 'Not in this one';
     if (key === ME && method === 'equally') return part > 0 ? `${formatAmount(part, currency)}, stays as your spending` : null;
@@ -274,7 +306,7 @@ export default function SplitBill() {
         {!fromTx && <DateField label="When" value={occurredOn} onChange={(key) => key && setOccurredOn(key)} style={styles.date} />}
 
         <SectionTitle>Who's in</SectionTitle>
-        <Pressable accessibilityRole="button" onPress={() => setPicking(true)} style={({ pressed }) => [styles.who, pressed && styles.pressed]}>
+        <Pressable accessibilityRole="button" onPress={() => setPicking('people')} style={({ pressed }) => [styles.who, pressed && styles.pressed]}>
           {picked.length === 0 ? (
             <>
               <View style={styles.addIcon}>
@@ -298,6 +330,22 @@ export default function SplitBill() {
             </>
           )}
         </Pressable>
+
+        {!fromTx && picked.length > 0 && (
+          <>
+            <SectionTitle>Who paid</SectionTitle>
+            <Chips>
+              {keys.map((key) => (
+                <Chip key={key} label={nameOf(key)} selected={payer === key} onPress={() => setPayer(key)} />
+              ))}
+            </Chips>
+            {theyPaid && (
+              <Text style={styles.hint}>
+                Only your part is saved, as money you owe {payerFirst}.{picked.length > 1 ? ` What the others owe ${payerFirst} stays between them.` : ''}
+              </Text>
+            )}
+          </>
+        )}
 
         {picked.length > 0 && (
           <>
@@ -325,7 +373,17 @@ export default function SplitBill() {
           </>
         )}
 
-        {!fromTx && (
+        {theyPaid && (
+          <>
+            <SectionTitle>Your part counts as</SectionTitle>
+            <Chips>
+              <Chip label={category ? category.name : 'Pick a category'} selected={category !== null} onPress={() => setPicking('category')} />
+            </Chips>
+            <Text style={styles.hint}>It counts in your spending. No account of yours changes until you pay {payerFirst} back.</Text>
+          </>
+        )}
+
+        {!fromTx && !theyPaid && (
           <>
             <SectionTitle>You paid with</SectionTitle>
             <Chips>
@@ -360,24 +418,44 @@ export default function SplitBill() {
               {status.text}
             </Text>
           </View>
-          {others > 0 && (
-            <Text style={styles.owed} numberOfLines={1}>
-              Others owe you <Text style={styles.owedAmount}>{formatAmount(others, currency)}</Text>
-            </Text>
-          )}
+          {theyPaid
+            ? mine > 0 && (
+                <Text style={styles.owed} numberOfLines={1}>
+                  You owe {payerFirst} <Text style={styles.owedAmount}>{formatAmount(mine, currency)}</Text>
+                </Text>
+              )
+            : others > 0 && (
+                <Text style={styles.owed} numberOfLines={1}>
+                  Others owe you <Text style={styles.owedAmount}>{formatAmount(others, currency)}</Text>
+                </Text>
+              )}
         </View>
-        <Button title="Save split" onPress={save} loading={saving} disabled={!status.ok || picked.length === 0} />
+        <Button
+          title={theyPaid && mine > 0 && status.ok ? `Save: you'll owe ${payerFirst} ${formatAmount(mine, currency)}` : 'Save split'}
+          onPress={save}
+          loading={saving}
+          disabled={!status.ok || picked.length === 0}
+        />
       </View>
       <KeyboardGap />
 
       <PeopleSheet
-        visible={picking}
-        onClose={() => setPicking(false)}
+        visible={picking === 'people'}
+        onClose={() => setPicking(null)}
         people={people}
         recent={recent}
         selected={picked}
         onToggle={(id) => setPicked((now) => (now.includes(id) ? now.filter((p) => p !== id) : [...now, id]))}
         onCreated={(id) => reloadPeople().then(() => setPicked((now) => [...now, id]))}
+      />
+      <CategoryPicker
+        visible={picking === 'category'}
+        flow="expense"
+        onPick={(node) => {
+          setCategory({ id: node.id, name: node.name });
+          setPicking(null);
+        }}
+        onClose={() => setPicking(null)}
       />
     </View>
   );
