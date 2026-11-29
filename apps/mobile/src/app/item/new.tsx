@@ -336,8 +336,12 @@ export default function NewItem() {
         <Text style={styles.meaning}>{meaning[action]}</Text>
       )}
       {!fromTx && (
-        <Pressable accessibilityRole="link" onPress={() => router.replace(splitHref)} hitSlop={6}>
-          <Text style={styles.splitLink}>Split a bill you paid</Text>
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => router.replace(paidByThem && personId ? `/split?person=${personId}&payer=${personId}` : splitHref)}
+          hitSlop={6}
+        >
+          <Text style={styles.splitLink}>{paidByThem && personId && short ? `Split a bill ${short} paid` : 'Split a bill you paid'}</Text>
         </Pressable>
       )}
 
