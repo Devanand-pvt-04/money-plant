@@ -3,18 +3,23 @@ import { Alert, Pressable, Text, TextInput, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Feather from '@expo/vector-icons/Feather';
-import { formatMoney, paise, parseMoney, type CurrencyCode } from '@money-plant/core';
+import { dateKey, formatMoney, paise, parseMoney, type CurrencyCode } from '@money-plant/core';
 import { AccountPicker, accountIcon, accountLabel } from '@/components/account-picker';
 import { CategoryPicker } from '@/components/category-picker';
+import { formatAmount } from '@/components/format';
 import { formatWhen, pickDateTime } from '@/components/date-fields';
 import { KeyboardGap, useKeyboard } from '@/components/keyboard';
 import { Keypad, keypadDisplay as display, toMinor } from '@/components/keypad';
 import { CategoryIcon } from '@/components/sheet';
-import { Button, radius, useColors, makeStyles } from '@/components/ui';
+import { PeopleSheet } from '@/components/people-sheet';
+import { Button, Initial, radius, useColors, makeStyles } from '@/components/ui';
 import { categoryNames, type CategoryNode } from '@/lib/categories';
 import { addManualEntry, addManualTransfer } from '@/lib/entries';
+import { homeCurrency } from '@/lib/home-currency';
 import type { AccountBalance } from '@/lib/ledger';
+import { listPeople, type Person } from '@/lib/people';
 import { quickAddDefaults, rememberAccount, type QuickAddDefaults } from '@/lib/quick-add';
+import { createItem, listItems } from '@/lib/shared';
 import { errorText } from '@/lib/errors';
 
 type Mode = 'debit' | 'credit' | 'transfer';
@@ -23,7 +28,8 @@ const MODE_LABELS: Record<Mode, string> = { debit: 'Spent', credit: 'Received', 
 /**
  * CAP-7: a spend, money in or a transfer in three taps: +, the amount, Save.
  * The category, accounts and time start from smart defaults and each opens
- * its own picker (NAV-2).
+ * its own picker (NAV-2). A spend someone else paid for picks them in
+ * the From list: it saves as a share the user owes them (decision 0040, SPL-2).
  */
 export default function QuickAdd() {
   const colors = useColors();
@@ -43,7 +49,11 @@ export default function QuickAdd() {
   const [to, setTo] = useState<AccountBalance | null>(null);
   const [when, setWhen] = useState(() => (params.at && !Number.isNaN(Date.parse(params.at)) ? params.at : new Date().toISOString()));
   const [note, setNote] = useState<string | null>(null);
-  const [picking, setPicking] = useState<'category' | 'from' | 'to' | null>(null);
+  const [picking, setPicking] = useState<'category' | 'from' | 'to' | 'payer' | null>(null);
+  // Someone else paid (decision 0040): the spend is a share owed to them, not an account's.
+  const [payer, setPayer] = useState<Person | null>(null);
+  const [people, setPeople] = useState<Person[]>([]);
+  const [recent, setRecent] = useState<Map<string, string>>(new Map());
   const [saving, setSaving] = useState(false);
   // LED-11: between accounts in different currencies, what arrived, typed in the to account's currency.
   const [receivedText, setReceivedText] = useState('');
@@ -61,8 +71,18 @@ export default function QuickAdd() {
 
   if (!defaults) return <View style={styles.screen} />;
 
-  // Amounts are in the from account's currency (ACC-12).
-  const currency = from?.account.currency ?? 'INR';
+  async function openPayers() {
+    setPicking('payer');
+    const [all, items] = await Promise.all([listPeople(), listItems()]);
+    const latest = new Map<string, string>();
+    for (const v of items) if (v.personId && (latest.get(v.personId) ?? '') < v.occurredOn) latest.set(v.personId, v.occurredOn);
+    setPeople(all);
+    setRecent(latest);
+  }
+
+  // Amounts are in the from account's currency (ACC-12); a share someone else paid is in the home currency.
+  const paidBy = mode === 'debit' ? payer : null;
+  const currency = paidBy ? homeCurrency() : (from?.account.currency ?? 'INR');
   const amount = toMinor(text, currency);
   const transfer = mode === 'transfer';
   const crossCurrency = transfer && to !== null && from !== null && to.account.currency !== from.account.currency;
@@ -70,8 +90,8 @@ export default function QuickAdd() {
   const received = crossCurrency ? parseMoney(receivedText.trim() || '0', toCurrency) : null;
   const ready =
     amount > 0 &&
-    from !== null &&
-    (transfer ? to !== null && to.account.id !== from.account.id && (!crossCurrency || (received ?? 0) > 0) : category !== null);
+    (from !== null || paidBy !== null) &&
+    (transfer ? from !== null && to !== null && to.account.id !== from.account.id && (!crossCurrency || (received ?? 0) > 0) : category !== null);
   const suggestions = transfer ? [] : defaults.suggestions[mode];
   const hint = !transfer && category?.id === suggestions[0]?.id ? defaults.hint[mode] : null;
 
@@ -85,7 +105,12 @@ export default function QuickAdd() {
     setSaving(true);
     try {
       const occurredAt = when;
-      if (transfer) {
+      if (paidBy) {
+        await createItem(
+          { personId: paidBy.account.id, kind: 'share', flow: 'to_me', amount: paise(amount), occurredOn: dateKey(new Date(occurredAt)), reason: note?.trim() || null },
+          { categoryId: category!.id },
+        );
+      } else if (transfer) {
         await addManualTransfer({
           fromId: from!.account.id,
           toId: to!.account.id,
@@ -114,6 +139,24 @@ export default function QuickAdd() {
       </View>
     );
   }
+
+  const payerFirst = paidBy ? (paidBy.account.name.trim().split(/\s+/)[0] ?? paidBy.account.name) : '';
+  const payerTile = paidBy && (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Paid by ${paidBy.account.name}`}
+      onPress={() => setPicking('from')}
+      style={({ pressed }) => [styles.tile, styles.tileOn, pressed && styles.pressed]}
+    >
+      <Initial name={paidBy.account.name} size={26} />
+      <View style={styles.tileText}>
+        <Text style={styles.tileLabel}>Paid by</Text>
+        <Text style={styles.tileValue} numberOfLines={1}>
+          {paidBy.account.name}
+        </Text>
+      </View>
+    </Pressable>
+  );
 
   const accountTile = (label: string, account: AccountBalance | null, which: 'from' | 'to') => (
     <Pressable
@@ -242,16 +285,26 @@ export default function QuickAdd() {
           </Pressable>
         )}
         <View style={styles.tiles}>
-          {accountTile(mode === 'credit' ? 'Into' : 'From', from, 'from')}
+          {payerTile || accountTile(mode === 'credit' ? 'Into' : 'From', from, 'from')}
           {transfer ? accountTile('To', to, 'to') : whenTile}
         </View>
         {transfer && whenTile}
+        {paidBy && (
+          <Text style={styles.hint}>
+            Counts as your spending. You'll owe {payerFirst} this; no account of yours changes until you pay them back.
+          </Text>
+        )}
       </View>
 
       {!typing && <Keypad currency={currency} onChange={setText} />}
 
       <View style={styles.save}>
-        <Button title={amount > 0 ? `Save ${display(text, currency)}` : 'Save'} onPress={save} disabled={!ready} loading={saving} />
+        <Button
+          title={amount > 0 ? (paidBy ? `Save: you'll owe ${payerFirst} ${formatAmount(amount, currency)}` : `Save ${display(text, currency)}`) : 'Save'}
+          onPress={save}
+          disabled={!ready}
+          loading={saving}
+        />
       </View>
       <KeyboardGap />
 
@@ -269,12 +322,33 @@ export default function QuickAdd() {
         visible={picking === 'from' || picking === 'to'}
         title={picking === 'to' ? 'To' : mode === 'credit' ? 'Into' : 'From'}
         exclude={transfer ? [(picking === 'to' ? from : to)?.account.id ?? ''] : []}
+        lead={picking === 'from' && mode === 'debit' ? { icon: 'users', label: 'Someone else paid', meta: 'You owe them your part', onPress: openPayers } : undefined}
         onPick={(account) => {
           if (picking === 'to') setTo(account);
-          else setFrom(account);
+          else {
+            setFrom(account);
+            setPayer(null);
+          }
           setPicking(null);
         }}
         onClose={() => setPicking(null)}
+      />
+      <PeopleSheet
+        visible={picking === 'payer'}
+        onClose={() => setPicking(null)}
+        people={people}
+        recent={recent}
+        selected={payer ? [payer.account.id] : []}
+        onToggle={(id) => {
+          setPayer(people.find((p) => p.account.id === id) ?? null);
+          setPicking(null);
+        }}
+        onCreated={async (id) => {
+          const all = await listPeople();
+          setPeople(all);
+          setPayer(all.find((p) => p.account.id === id) ?? null);
+          setPicking(null);
+        }}
       />
     </View>
   );
@@ -336,6 +410,7 @@ const useStyles = makeStyles((colors) => ({
     borderColor: colors.border,
     backgroundColor: colors.surface,
   },
+  tileOn: { borderColor: colors.primary, backgroundColor: colors.primarySurface },
   tileText: { flex: 1, gap: 1 },
   tileLabel: { fontSize: 11, color: colors.muted },
   tileValue: { fontSize: 14, fontWeight: '600', color: colors.text },

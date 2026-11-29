@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ComponentProps } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import { ACCOUNT_TYPE_LABELS, LIABILITY_TYPES, currencyInfo, paise, parseMoney, type AccountType } from '@money-plant/core';
@@ -35,12 +35,14 @@ export function AccountPicker(props: {
   visible: boolean;
   title?: string;
   exclude?: readonly string[];
+  /** A choice above the accounts, like quick add's "Someone else paid" (decision 0040). */
+  lead?: { icon: ComponentProps<typeof Feather>['name']; label: string; meta: string; onPress: () => void };
   onPick: (account: AccountBalance) => void;
   onClose: () => void;
 }) {
   const colors = useColors();
   const styles = useStyles();
-  const { visible, title = 'Account', exclude = [], onPick, onClose } = props;
+  const { visible, title = 'Account', exclude = [], lead, onPick, onClose } = props;
   const [accounts, setAccounts] = useState<AccountBalance[]>([]);
   const [creating, setCreating] = useState(false);
 
@@ -64,6 +66,18 @@ export function AccountPicker(props: {
         />
       ) : (
         <>
+          {lead && (
+            <Pressable accessibilityRole="button" onPress={lead.onPress} style={({ pressed }) => [styles.row, pressed && styles.pressed]}>
+              <View style={styles.icon}>
+                <Feather name={lead.icon} size={16} color={colors.primary} />
+              </View>
+              <View style={styles.rowText}>
+                <Text style={styles.name}>{lead.label}</Text>
+                <Text style={styles.meta}>{lead.meta}</Text>
+              </View>
+              <Feather name="chevron-right" size={18} color={colors.muted} />
+            </Pressable>
+          )}
           <FlatList
             data={shown}
             keyExtractor={(b) => b.account.id}

@@ -100,6 +100,8 @@ export default function People() {
 
   const shortcuts: { icon: ComponentProps<typeof Feather>['name']; label: string; href: Href }[] = [
     { icon: 'users', label: 'Split a bill', href: '/split' },
+    // Someone else paying gets its own button (decision 0040, SPL-2).
+    { icon: 'shopping-bag', label: 'Paid for me', href: '/item/new?kind=share&flow=to_me' },
     { icon: 'arrow-up-right', label: 'Lend', href: '/item/new?kind=loan' },
     { icon: 'corner-down-left', label: 'Repayment', href: '/item/new?kind=repayment' },
     { icon: 'user-plus', label: 'Add person', href: '/person/new' },

@@ -116,6 +116,8 @@ function PersonOverview({ id }: { id: string }) {
 
   const shortcuts: { icon: FeatherName; label: string; onPress: () => void }[] = [
     { icon: 'users', label: 'Split', onPress: () => router.push(`/split?person=${id}`) },
+    // Someone else paying gets its own button (decision 0040, SPL-2).
+    { icon: 'shopping-bag', label: 'Paid for me', onPress: () => router.push(`/item/new?person=${id}&kind=share&flow=to_me`) },
     { icon: 'arrow-up-right', label: 'Lend', onPress: () => router.push(`/item/new?person=${id}&kind=loan&flow=to_them`) },
     ...(theyOwe ? [{ icon: 'bell' as const, label: 'Remind', onPress: remind }] : []),
     ...(canPay ? [{ icon: 'send' as const, label: 'Pay by UPI', onPress: () => router.push(`/person/pay?id=${id}`) }] : []),
