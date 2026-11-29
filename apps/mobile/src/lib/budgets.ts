@@ -7,6 +7,8 @@ import {
   budgetTotal,
   carryQuestions,
   countedBudgets,
+  coverPlan,
+  currencyInfo,
   monthBounds,
   monthElapsed,
   monthOf,
@@ -325,6 +327,8 @@ export async function monthOverview(month: MonthKey): Promise<MonthOverview> {
 
 export interface CarryChoice {
   category: CategoryNode;
+  /** BUD-6: for a sub-category's overspend, what its siblings' unanswered leftovers could cover first; null when nothing. */
+  cover: CoverOption | null;
   /** The month the carry lands in: the month after the one reviewed. */
   into: MonthKey;
   /** What it would carry now: left over (positive) or over (negative). */
@@ -351,9 +355,13 @@ export async function carryChoices(from: MonthKey, loaded: { from?: MonthOvervie
   const next = new Set(counted(after).map((l) => l.category!.id));
   const answers = carryAnswers(carryRowsAll(await getDb()), into);
   const byId = new Map(before.lines.map((l) => [l.category!.id, l.category!]));
-  return carryQuestions(limits, spent, next).map((q) => {
+  const questions = carryQuestions(limits, spent, next);
+  // BUD-6: a leftover can cover a sibling's overspend only while its own question is open.
+  const open = new Set(questions.filter((q) => q.amount > 0 && !answers.has(q.categoryId)).map((q) => q.categoryId));
+  return questions.map((q) => {
     const row = answers.get(q.categoryId);
-    return { category: byId.get(q.categoryId)!, into, amount: q.amount, answer: row ? paise(row.amountPaise) : null, spread: row?.spreadMonths ?? null };
+    const cover = !row && q.amount < 0 ? coverOption(before, q.categoryId, open) : null;
+    return { category: byId.get(q.categoryId)!, cover, into, amount: q.amount, answer: row ? paise(row.amountPaise) : null, spread: row?.spreadMonths ?? null };
   });
 }
 
@@ -455,6 +463,62 @@ export function carryText(line: BudgetLine, month: MonthKey): string | null {
     parts.push(`${rupees(paise(left))} more ${last ? `comes off by ${shortMonth(last)}` : 'to come off'}`);
   }
   return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** BUD-6 (decision 0041): moving part of a month's budget from sub-categories with money left to one that went over. */
+export interface CoverOption {
+  month: MonthKey;
+  category: CategoryNode;
+  /** How far over it is. */
+  over: Paise;
+  /** Its own budget for the month, before carries. */
+  base: Paise;
+  from: { category: CategoryNode; amount: Paise; base: Paise }[];
+  /** What the siblings cover, at most `over`. */
+  total: Paise;
+}
+
+/**
+ * BUD-6: how a sub-category's overspend in `overview`'s month could be
+ * covered from its siblings with budgets and money left (only those in
+ * `allowed`, when given). Null when it isn't an over sub-category or no
+ * sibling has anything to give. A budget set for a month stays above zero,
+ * so a sibling keeps at least one unit of the currency.
+ */
+export function coverOption(overview: MonthOverview, categoryId: string, allowed?: ReadonlySet<string>): CoverOption | null {
+  const target = overview.lines.find((l) => l.category?.id === categoryId);
+  const parentId = target?.category?.parentId;
+  if (!target || !parentId || target.limit === null || target.setting.limit === null || target.spent <= target.limit) return null;
+  const unit = 10 ** currencyInfo(homeCurrency()).decimals;
+  const siblings = overview.lines.filter(
+    (l) => l.category!.parentId === parentId && l.category!.id !== categoryId && l.limit !== null && l.setting.limit !== null && (!allowed || allowed.has(l.category!.id)),
+  );
+  const over = paise(target.spent - target.limit);
+  const plan = coverPlan(
+    over,
+    siblings.map((l) => ({ categoryId: l.category!.id, room: paise(l.limit! - l.spent), base: paise(Math.max(0, l.setting.limit! - unit)) })),
+  );
+  if (plan.length === 0) return null;
+  const byId = new Map(siblings.map((l) => [l.category!.id, l]));
+  const from = plan.map((p) => ({ category: byId.get(p.categoryId)!.category!, amount: p.amount, base: byId.get(p.categoryId)!.setting.limit! }));
+  return { month: overview.month, category: target.category!, over, base: target.setting.limit, from, total: paise(plan.reduce((sum, p) => sum + p.amount, 0)) };
+}
+
+/** BUD-6: "Groceries" or "Groceries and Snacks", for what covers an overspend. */
+export function coverNames(option: CoverOption): string {
+  const names = option.from.map((f) => f.category.name);
+  return names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
+/**
+ * BUD-6: covers the overspend by changing that month only: the over
+ * sub-category's budget goes up by what the siblings give and theirs go down
+ * by the same, so the category's total stays the same. Undone by resetting
+ * each to its every-month budget.
+ */
+export async function coverOverspend(option: CoverOption): Promise<void> {
+  await setBudget(option.month, option.category.id, paise(option.base + option.total));
+  for (const f of option.from) await setBudget(option.month, f.category.id, paise(f.base - f.amount));
 }
 
 export type BudgetConflict =

@@ -8,12 +8,15 @@ import { BudgetSheet } from '@/components/budget-sheet';
 import { categoryStyle } from '@/components/category-style';
 import { formatDate, formatDay, formatMonth, formatAmount as rupees } from '@/components/format';
 import { LineChart } from '@/components/line-chart';
-import { CategoryIcon } from '@/components/sheet';
+import { CategoryIcon, Sheet } from '@/components/sheet';
 import { Chip, Initial, SectionTitle, radius, useColors, makeStyles, MoneyCard } from '@/components/ui';
 import {
   carryText,
   categoryBreakdown,
   changeOverspend,
+  coverNames,
+  coverOption,
+  coverOverspend,
   currentMonth,
   daysLeft,
   monthOverview,
@@ -23,6 +26,7 @@ import {
   type BudgetEntry,
   type BudgetLine,
   type CategoryBreakdown,
+  type CoverOption,
   type OverspendDebt,
 } from '@/lib/budgets';
 import { SpreadSheet } from '@/components/spread-sheet';
@@ -41,6 +45,10 @@ interface Data {
   /** How much of the month has passed, for the pace marker. */
   elapsed: number;
   parentName: string | null;
+  /** A category's sub-categories this month, for one budgeted through them. */
+  subs: BudgetLine[];
+  /** BUD-6: this month, what other sub-categories could cover of this one's overspend. */
+  cover: CoverOption | null;
 }
 
 async function load(id: string, month: MonthKey): Promise<Data> {
@@ -49,7 +57,9 @@ async function load(id: string, month: MonthKey): Promise<Data> {
   const category = categoryId === null ? null : (flatten(tree).find((c) => c.id === categoryId) ?? null);
   const line = categoryId === null ? overview.overall : (overview.lines.find((l) => l.category?.id === categoryId) ?? null);
   const parentName = category?.parentId ? (names.get(category.parentId) ?? null) : null;
-  return { month, category, line, detail, names, outside: overview.outside, elapsed: overview.elapsed, parentName };
+  const subs = categoryId === null ? [] : overview.lines.filter((l) => l.category?.parentId === categoryId);
+  const cover = categoryId !== null && month === currentMonth() ? coverOption(overview, categoryId) : null;
+  return { month, category, line, detail, names, outside: overview.outside, elapsed: overview.elapsed, parentName, subs, cover };
 }
 
 /** Places shown before "Show all", and as filters. */
@@ -76,8 +86,11 @@ function perDay(line: BudgetLine | null, month: MonthKey): Paise | null {
  * entry that counts here, by day, by place or biggest first, with filters.
  * Insights has what's safe to spend, where the month ends, the entry that
  * stands out, last month by the same day, 6 months, the split by
- * sub-category and place, payments still due, carry-over and the budget
- * itself. Income categories show what came in, with no budget.
+ * sub-category and place and payments still due. The budget amount on the
+ * money card opens one sheet with everything about the budget: every month,
+ * this month only, carry-over, overspends coming off, covering from other
+ * sub-categories (decision 0041). Income categories show what came in, with
+ * no budget.
  */
 export default function CategoryMonth() {
   const colors = useColors();
@@ -88,6 +101,9 @@ export default function CategoryMonth() {
   const wanted = (params.month ?? currentMonth()) as MonthKey;
   const { data, reload } = useLedger(() => load(params.id, wanted), null as Data | null);
   const [editing, setEditing] = useState<'default' | 'month' | null>(null);
+  // The budget sheet; it closes before another sheet opens over the page.
+  const [settings, setSettings] = useState(false);
+  const [picking, setPicking] = useState<OverspendDebt | null>(null);
   const [start, setStart] = useState<Paise | null>(null);
   const [tab, setTab] = useState<Tab>('entries');
   const [order, setOrder] = useState<Order>('date');
@@ -131,12 +147,14 @@ export default function CategoryMonth() {
   const daily = perDay(line, month);
   const stands = standout(detail.entries.map((e) => ({ ...e, counterparty: e.payee })));
   const total = overall && limit !== null ? line!.spent : detail.total;
-  const evenNow = limit !== null && current ? Math.round((limit * new Date().getDate()) / daysInMonth(month)) : null;
   const projected = limit !== null && current && line?.pace ? line.pace.projected : null;
   const categoryName = (id: string) => names.get(id) ?? 'Category';
   const lastMonth = addMonths(month, -1);
+  const childBudgets = data.subs.some((c) => c.limit !== null);
+  const budgetable = !income && !overall && category !== null && !category.system;
 
   async function edit(target: 'default' | 'month') {
+    setSettings(false);
     const { proceed, start: from } = await askToReplaceBudgets(categoryId!, title);
     if (!proceed) return;
     setStart(from);
@@ -150,17 +168,6 @@ export default function CategoryMonth() {
   }
 
   const goMonth = (n: number) => router.setParams({ month: addMonths(month, n) });
-
-  // Up to three one-line insights on top; each opens the Insights tab.
-  const notes: { text: string; warn?: boolean }[] = [];
-  if (evenNow !== null && total !== evenNow) {
-    notes.push(total > evenNow ? { text: `${rupees(total - evenNow)} over even pace`, warn: true } : { text: `${rupees(evenNow - total)} under even pace` });
-  }
-  if (stands) notes.push({ text: `One entry is ${percent(stands.share)} of it` });
-  if (detail.lastMonthByNow !== null && detail.lastMonthByNow > 0) {
-    const diff = total - detail.lastMonthByNow;
-    if (diff !== 0) notes.push({ text: `${rupees(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} than ${monthName(lastMonth)} by now` });
-  }
 
   const tree = detail.byCategory.length > 1;
   const metaFor = (e: BudgetEntry, withDate: boolean) =>
@@ -182,7 +189,7 @@ export default function CategoryMonth() {
             category && !category.system
               ? () => (
                   <Pressable accessibilityRole="button" hitSlop={8} onPress={() => router.push(`/category/${category.id}`)}>
-                    <Text style={styles.link}>Edit</Text>
+                    <Text style={styles.link}>Edit category</Text>
                   </Pressable>
                 )
               : undefined,
@@ -222,24 +229,35 @@ export default function CategoryMonth() {
       </View>
 
       <MoneyCard>
-        <Text style={styles.heroText}>
-          <Text style={[styles.heroBig, line?.pace?.status === 'over' && limit !== null && { color: colors.heroDanger }]}>{rupees(total)}</Text>
-          {limit !== null ? <Text style={styles.heroMeta}> of {rupees(limit)}</Text> : <Text style={styles.heroMeta}>{income ? ' came in' : ' this month'}</Text>}
-        </Text>
+        <View style={styles.heroRow}>
+          <Text style={styles.heroText}>
+            <Text style={[styles.heroBig, line?.pace?.status === 'over' && limit !== null && { color: colors.heroDanger }]}>{rupees(total)}</Text>
+            {limit !== null && !budgetable && <Text style={styles.heroMeta}> of {rupees(limit)}</Text>}
+            {limit === null && <Text style={styles.heroMeta}>{income ? ' came in' : ' this month'}</Text>}
+          </Text>
+          {budgetable && limit !== null && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Budget ${rupees(limit)}. Change the budget`}
+              hitSlop={6}
+              onPress={() => setSettings(true)}
+              style={({ pressed }) => [styles.budgetButton, pressed && styles.budgetButtonPressed]}
+            >
+              <Text style={styles.budgetButtonText}>of {rupees(limit)}</Text>
+              <Feather name="edit-2" size={13} color={colors.heroAccent} />
+            </Pressable>
+          )}
+        </View>
+        {budgetable && limit === null && (
+          <Pressable accessibilityRole="button" onPress={() => setSettings(true)} style={({ pressed }) => [styles.budgetButton, pressed && styles.budgetButtonPressed]}>
+            <Text style={styles.budgetButtonText}>{childBudgets ? 'Sub-category budgets' : line?.inParentBudget ? `In ${data.parentName}'s budget` : 'Set a budget'}</Text>
+            <Feather name="chevron-right" size={14} color={colors.heroAccent} />
+          </Pressable>
+        )}
         {limit !== null && <PaceChart running={detail.running} limit={limit} month={month} projected={projected} status={line?.pace?.status ?? 'ok'} />}
         {limit !== null && <Text style={styles.heroMeta}>{paceText(line!, left, daily)}</Text>}
         {line && carryText(line, month) !== null && <Text style={styles.heroMeta}>{carryText(line, month)}.</Text>}
       </MoneyCard>
-
-      {notes.length > 0 && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.noteRow}>
-          {notes.map((n) => (
-            <Pressable key={n.text} accessibilityRole="button" onPress={() => setTab('insights')} style={[styles.note, n.warn && styles.noteWarn]}>
-              <Text style={[styles.noteText, n.warn && styles.noteTextWarn]}>{n.text}</Text>
-            </Pressable>
-          ))}
-        </ScrollView>
-      )}
 
       <View accessibilityRole="tablist" style={styles.tabs}>
         {(['entries', 'insights'] as const).map((t) => (
@@ -459,17 +477,6 @@ export default function CategoryMonth() {
             </>
           )}
 
-          {!overall && current && line && line.overspends.some((d) => d.left > 0) && (
-            <>
-              <SectionTitle>Overspends coming off</SectionTitle>
-              {line.overspends
-                .filter((d) => d.left > 0)
-                .map((d) => (
-                  <OverspendRow key={d.id} debt={d} />
-                ))}
-            </>
-          )}
-
           {overall && (
             <Text style={styles.meta}>
               {line?.limit != null
@@ -477,38 +484,31 @@ export default function CategoryMonth() {
                 : 'Set budgets on the categories you want to track. Your total budget is their sum.'}
             </Text>
           )}
-
-          {!income && !overall && (
-            <>
-              <SectionTitle>Budget</SectionTitle>
-              {line?.inParentBudget && (
-                <Text style={styles.meta}>Counted in {data.parentName}'s budget. A budget here replaces {data.parentName}'s, so you can budget each sub-category.</Text>
-              )}
-              <View style={styles.panel}>
-                <BudgetRow
-                  title="Every month"
-                  note={setting.default === null ? 'No budget yet. It applies to every month unless you change one' : 'Applies to every month unless you change one'}
-                  amount={setting.default}
-                  onPress={() => edit('default')}
-                />
-                <BudgetRow
-                  title={`${monthName(month)} only`}
-                  note={
-                    setting.override === null
-                      ? `Change ${monthName(month)} without touching other months`
-                      : `${setting.default === null ? 'Set' : setting.override < setting.default ? 'Lower' : 'Higher'} this month${setting.default !== null ? ` · reset to ${rupees(setting.default)}` : ''}`
-                  }
-                  amount={setting.override}
-                  divided
-                  onPress={() => edit('month')}
-                />
-              </View>
-              {line && carryText(line, month) === null && current && <Text style={styles.meta}>What's left at the month's end can carry into {monthName(addMonths(month, 1))} from the month review.</Text>}
-            </>
-          )}
         </>
       )}
 
+      <Sheet visible={settings} onClose={() => setSettings(false)} title={`${title} budget`}>
+        <BudgetSettings
+          data={data}
+          onEdit={(target) => void edit(target)}
+          onPick={(debt) => {
+            setSettings(false);
+            setPicking(debt);
+          }}
+          onClose={() => setSettings(false)}
+        />
+      </Sheet>
+      <SpreadSheet
+        visible={picking !== null}
+        amount={picking?.left ?? paise(0)}
+        value={picking?.spread ?? null}
+        onPick={(spread) => {
+          const debt = picking!;
+          setPicking(null);
+          void changeOverspend(debt, spread);
+        }}
+        onClose={() => setPicking(null)}
+      />
       <BudgetSheet
         visible={editing === 'default'}
         title={`${title}: every month`}
@@ -651,9 +651,8 @@ function EntryRow({ entry, meta, divided, compact }: { entry: BudgetEntry; meta:
  * Change (as needed, or spread over 2 to 6 months) and Stop carrying the rest.
  * Both apply from next month; what already came off stays as it was.
  */
-function OverspendRow({ debt }: { debt: OverspendDebt }) {
+function OverspendRow({ debt, onChange }: { debt: OverspendDebt; onChange: () => void }) {
   const styles = useStyles();
-  const [picking, setPicking] = useState(false);
   const stop = () =>
     Alert.alert('Stop carrying the rest?', `${rupees(debt.left)} of ${monthName(debt.from)}'s overspend won't come off any later budget. What already came off stays as it was.`, [
       { text: 'Cancel', style: 'cancel' },
@@ -671,24 +670,115 @@ function OverspendRow({ debt }: { debt: OverspendDebt }) {
         </View>
       </View>
       <View style={[styles.budgetRow, styles.divided, styles.actions]}>
-        <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setPicking(true)}>
+        <Pressable accessibilityRole="button" hitSlop={8} onPress={onChange}>
           <Text style={styles.link}>Change</Text>
         </Pressable>
         <Pressable accessibilityRole="button" hitSlop={8} onPress={stop}>
           <Text style={styles.link}>Stop carrying the rest</Text>
         </Pressable>
       </View>
-      <SpreadSheet
-        visible={picking}
-        amount={debt.left}
-        value={debt.spread}
-        onPick={(spread) => {
-          setPicking(false);
-          void changeOverspend(debt, spread);
-        }}
-        onClose={() => setPicking(false)}
-      />
     </View>
+  );
+}
+
+/**
+ * BUD-1, BUD-5 and BUD-6 (decision 0041): everything about one budget, opened
+ * from the amount on the money card: every month and this month only, how
+ * sub-categories count, carry-over, overspends still coming off, and covering
+ * this month's overspend from other sub-categories.
+ */
+function BudgetSettings(props: { data: Data; onEdit: (target: 'default' | 'month') => void; onPick: (debt: OverspendDebt) => void; onClose: () => void }) {
+  const styles = useStyles();
+  const { month, line, category, subs, cover, parentName } = props.data;
+  const setting = line?.setting ?? { default: null, override: null, limit: null };
+  const current = month === currentMonth();
+  const name = category?.name ?? 'Category';
+  const budgeted = subs.filter((c) => c.limit !== null);
+  const carry = line ? carryText(line, month) : null;
+  const debts = current && line ? line.overspends.filter((d) => d.left > 0) : [];
+  const open = (id: string) => {
+    props.onClose();
+    router.push(`/budget/${id}?month=${month}`);
+  };
+  const coverIt = (option: CoverOption) =>
+    Alert.alert(
+      `Cover ${rupees(option.total)} from ${coverNames(option)}?`,
+      `Moves ${rupees(option.total)} of ${monthName(month)}'s budget from ${coverNames(option)} to ${name}. Other months stay as they are; reset ${monthName(month)} on each budget to undo.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Cover',
+          onPress: () => {
+            props.onClose();
+            void coverOverspend(option);
+          },
+        },
+      ],
+    );
+  return (
+    <ScrollView contentContainerStyle={styles.settings}>
+      {line?.inParentBudget && <Text style={styles.meta}>Counted in {parentName}'s budget. A budget here replaces {parentName}'s, so you can budget each sub-category.</Text>}
+      {budgeted.length > 0 && (
+        <>
+          <Text style={styles.meta}>
+            {name}'s budget is its sub-category budgets added up. A budget on {name} itself replaces them.
+          </Text>
+          <View style={styles.panel}>
+            {budgeted.map((c, i) => (
+              <Pressable key={c.category!.id} accessibilityRole="button" onPress={() => open(c.category!.id)} style={({ pressed }) => [styles.budgetRow, i > 0 && styles.divided, pressed && styles.pressed]}>
+                <View style={styles.grow}>
+                  <Text style={styles.name}>{c.category!.name}</Text>
+                  <Text style={styles.note2}>{rupees(c.spent)} spent</Text>
+                </View>
+                <Text style={styles.amount}>{rupees(c.limit!)}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </>
+      )}
+      {cover && (
+        <View style={styles.panel}>
+          <View style={styles.budgetRow}>
+            <View style={styles.grow}>
+              <Text style={styles.name}>{rupees(cover.over)} over</Text>
+              <Text style={styles.note2}>
+                {coverNames(cover)} {cover.from.length === 1 ? 'has' : 'have'} money left this month and can cover {cover.total < cover.over ? `${rupees(cover.total)} of it` : 'it'}.
+              </Text>
+            </View>
+          </View>
+          <Pressable accessibilityRole="button" onPress={() => coverIt(cover)} style={({ pressed }) => [styles.budgetRow, styles.divided, pressed && styles.pressed]}>
+            <Text style={styles.link}>Cover {rupees(cover.total)} from {coverNames(cover)}</Text>
+          </Pressable>
+        </View>
+      )}
+      <View style={styles.panel}>
+        <BudgetRow
+          title="Every month"
+          note={setting.default === null ? 'No budget yet. It applies to every month unless you change one' : 'Applies to every month unless you change one'}
+          amount={setting.default}
+          onPress={() => props.onEdit('default')}
+        />
+        <BudgetRow
+          title={`${monthName(month)} only`}
+          note={
+            setting.override === null
+              ? `Change ${monthName(month)} without touching other months`
+              : `${setting.default === null ? 'Set' : setting.override < setting.default ? 'Lower' : 'Higher'} this month${setting.default !== null ? ` · reset to ${rupees(setting.default)}` : ''}`
+          }
+          amount={setting.override}
+          divided
+          onPress={() => props.onEdit('month')}
+        />
+      </View>
+      {carry !== null && <Text style={styles.meta}>{carry}.</Text>}
+      {debts.length > 0 && <SectionTitle>Overspends coming off</SectionTitle>}
+      {debts.map((d) => (
+        <OverspendRow key={d.id} debt={d} onChange={() => props.onPick(d)} />
+      ))}
+      {carry === null && current && line?.limit != null && (
+        <Text style={styles.meta}>What's left at the month's end can carry into {monthName(addMonths(month, 1))} from the month review.</Text>
+      )}
+    </ScrollView>
   );
 }
 
@@ -757,11 +847,6 @@ const useStyles = makeStyles((colors) => ({
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   legendLine: { width: 14, height: 3, borderRadius: 2 },
   legendText: { fontSize: 11, color: colors.heroMuted },
-  noteRow: { gap: 8 },
-  note: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.md, backgroundColor: colors.subtle },
-  noteWarn: { backgroundColor: colors.warningSurface },
-  noteText: { fontSize: 12, color: colors.secondary },
-  noteTextWarn: { color: colors.warning, fontWeight: '600' },
   tabs: { flexDirection: 'row', gap: 4, padding: 4, marginTop: 4, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
   tab: { flex: 1, minHeight: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   tabOn: { backgroundColor: colors.subtle },
@@ -788,6 +873,11 @@ const useStyles = makeStyles((colors) => ({
   placeRow: { gap: 6, paddingVertical: 4 },
   shareTrack: { height: 4, borderRadius: 2, backgroundColor: colors.track },
   shareFill: { height: 4, borderRadius: 2 },
+  settings: { gap: 10, paddingBottom: 8 },
+  heroRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
+  budgetButton: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 6, minHeight: 36, paddingHorizontal: 12, borderRadius: 18, backgroundColor: colors.heroTrack },
+  budgetButtonPressed: { opacity: 0.8 },
+  budgetButtonText: { fontSize: 14, fontWeight: '600', color: colors.heroText, fontVariant: ['tabular-nums'] },
   budgetRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, paddingHorizontal: 16, paddingVertical: 12 },
   divided: { borderTopWidth: 1, borderTopColor: colors.divider },
   actions: { minHeight: 48, gap: 24 },

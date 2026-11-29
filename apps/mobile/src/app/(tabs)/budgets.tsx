@@ -14,6 +14,9 @@ import { ErrorText, Button, MoneyCard, ProgressBar, figures, radius, useColors, 
 import {
   carryChoices,
   carryText,
+  coverNames,
+  coverOption,
+  coverOverspend,
   currentMonth,
   daysLeft,
   incomeByCategory,
@@ -60,6 +63,29 @@ function useBudgetSort() {
 
 const budgetHref = (id: string, month: MonthKey) => `/budget/${id}?month=${month}` as const;
 
+/** BUD-1: what a category budgeted through its sub-categories spent in those with a budget; the rest counts outside budgets. */
+const budgetedSpend = (subs: readonly BudgetLine[]) => paise(subs.reduce((sum, c) => sum + (c.limit !== null ? c.spent : 0), 0));
+
+/**
+ * BUD-6 (decision 0041): in words, what sub-categories going over means for
+ * their category: "Eating out is ₹6,000 over. Groceries has ₹3,000 left, so
+ * Food is ₹3,000 over." Null when none is over.
+ */
+function overText(name: string, subs: readonly BudgetLine[]): string | null {
+  const budgeted = subs.filter((c) => c.limit !== null);
+  const over = budgeted.filter((c) => c.spent > c.limit!);
+  if (over.length === 0) return null;
+  const under = budgeted.filter((c) => c.spent < c.limit!);
+  const overBy = over.reduce((sum, c) => sum + c.spent - c.limit!, 0);
+  const left = under.reduce((sum, c) => sum + c.limit! - c.spent, 0);
+  const names = (lines: readonly BudgetLine[]) => (lines.length === 1 ? lines[0]!.category!.name : `${lines.length} sub-categories`);
+  const first = `${names(over)} ${over.length === 1 ? 'is' : 'are'} ${rupees(paise(overBy))} over.`;
+  if (left === 0) return first;
+  const net = left - overBy;
+  const whole = net < 0 ? `${name} is ${rupees(paise(-net))} over` : net === 0 ? `${name} is right on its budget` : `${name} still has ${rupees(paise(net))} left`;
+  return `${first} ${names(under)} ${under.length === 1 ? 'has' : 'have'} ${rupees(paise(left))} left, so ${whole}.`;
+}
+
 /** BUD-1, BUD-2 and CAT-1: the month's spending against budget, and the categories behind it. */
 export default function Budgets() {
   const colors = useColors();
@@ -86,7 +112,7 @@ export default function Budgets() {
   // A category budgeted through its sub-categories sorts by their budgets added up and their worst status.
   const rootNumbers = (l: BudgetLine): SortableBudget => {
     const subs = children(l.category!.id);
-    return subs.some((c) => c.limit !== null) ? combineBudgets(l.category!.name, l.spent, subs.map(sortable)) : sortable(l);
+    return subs.some((c) => c.limit !== null) ? combineBudgets(l.category!.name, budgetedSpend(subs), subs.map(sortable)) : sortable(l);
   };
   const active = (l: BudgetLine) => l.limit !== null || l.spent !== 0;
   const shown = sortBudgets(roots, sort, rootNumbers).filter((l) => active(l) || children(l.category!.id).some(active) || (showAll && !l.category!.system));
@@ -188,6 +214,7 @@ export default function Budgets() {
                 open={children(line.category!.id).some((c) => c.limit !== null) !== toggled.has(line.category!.id)}
                 onToggle={() => toggle(line.category!.id)}
                 onSet={() => startBudget(line.category!)}
+                overview={overview}
               />
             ))}
             {hidden > 0 && (
@@ -354,16 +381,30 @@ function PaceNote({ line, month }: { line: BudgetLine; month: MonthKey }) {
   );
 }
 
-function CategoryCard(props: { line: BudgetLine; month: MonthKey; sub: BudgetLine[]; elapsed: number; childBudgets: boolean; open: boolean; onToggle: () => void; onSet: () => void }) {
+function CategoryCard(props: {
+  line: BudgetLine;
+  month: MonthKey;
+  sub: BudgetLine[];
+  elapsed: number;
+  childBudgets: boolean;
+  open: boolean;
+  onToggle: () => void;
+  onSet: () => void;
+  overview: MonthOverview;
+}) {
   const colors = useColors();
   const styles = useStyles();
   const { month, sub } = props;
-  // BUD-2: a category budgeted through its sub-categories paces against their budgets added up.
+  // BUD-2: a category budgeted through its sub-categories paces against their budgets added up,
+  // with what those sub-categories spent; the rest counts outside budgets, as in the month's total.
   const childLimit = props.childBudgets ? sub.reduce((sum, c) => sum + (c.limit ?? 0), 0) : 0;
+  const counted = props.childBudgets ? budgetedSpend(sub) : props.line.spent;
+  const unbudgeted = paise(props.line.spent - counted);
   const line: BudgetLine =
     props.childBudgets && props.line.limit === null && childLimit > 0
-      ? { ...props.line, limit: paise(childLimit), pace: budgetPace(props.line.spent, paise(childLimit), props.elapsed) }
+      ? { ...props.line, spent: counted, limit: paise(childLimit), pace: budgetPace(counted, paise(childLimit), props.elapsed) }
       : props.line;
+  const over = props.childBudgets ? overText(props.line.category!.name, sub) : null;
   const category = line.category!;
   const style = categoryStyle(category);
   const status = line.pace?.status ?? 'ok';
@@ -392,7 +433,12 @@ function CategoryCard(props: { line: BudgetLine; month: MonthKey; sub: BudgetLin
       {line.limit !== null && <ProgressBar value={line.spent / line.limit} status={status} color={style.color} marker={props.elapsed} />}
       <PaceNote line={line} month={month} />
       {carryText(line, month) !== null && <Text style={styles.meta}>{carryText(line, month)}</Text>}
-      {props.childBudgets && <Text style={styles.meta}>Its sub-category budgets added up</Text>}
+      {over !== null && <Text style={styles.overNote}>{over}</Text>}
+      {props.childBudgets && (
+        <Text style={styles.meta}>
+          Its sub-category budgets added up{unbudgeted !== 0 ? `. ${rupees(unbudgeted)} more in ${props.line.category!.name} has no budget and counts outside your budgets` : ''}
+        </Text>
+      )}
       {props.open && (
         <View style={styles.children}>
           {sub.map((child) => (
@@ -415,10 +461,34 @@ function CategoryCard(props: { line: BudgetLine; month: MonthKey; sub: BudgetLin
               {child.limit !== null && (
                 <ProgressBar value={child.spent / child.limit} status={child.pace?.status ?? 'ok'} color={style.color} marker={props.elapsed} />
               )}
+              <CoverLink overview={props.overview} line={child} />
             </Pressable>
           ))}
         </View>
       )}
+    </Pressable>
+  );
+}
+
+/** BUD-6 (decision 0041): this month, an over sub-category can take money left in its siblings' budgets. */
+function CoverLink({ overview, line }: { overview: MonthOverview; line: BudgetLine }) {
+  const styles = useStyles();
+  if (overview.month !== currentMonth()) return null;
+  const option = coverOption(overview, line.category!.id);
+  if (!option) return null;
+  const month = formatMonth(overview.month).split(' ')[0];
+  const cover = () =>
+    Alert.alert(
+      `Cover ${rupees(option.total)} from ${coverNames(option)}?`,
+      `Moves ${rupees(option.total)} of ${month}'s budget from ${coverNames(option)} to ${option.category.name}. Other months stay as they are; reset ${month} on each budget's page to undo.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Cover', onPress: () => void coverOverspend(option) },
+      ],
+    );
+  return (
+    <Pressable accessibilityRole="button" hitSlop={8} onPress={cover} style={styles.coverLink}>
+      <Text style={styles.link}>Cover from {coverNames(option)}</Text>
     </Pressable>
   );
 }
@@ -498,7 +568,9 @@ const useStyles = makeStyles((colors) => ({
   childText: { fontSize: 13, color: colors.secondary, fontVariant: ['tabular-nums'] },
   warn: { fontSize: 12, fontWeight: '500', color: colors.warning },
   over: { fontSize: 12, fontWeight: '500', color: colors.danger },
+  overNote: { fontSize: 13, color: colors.text, lineHeight: 19, backgroundColor: colors.dangerSurface, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8 },
   meta: { fontSize: 13, color: colors.muted, lineHeight: 19 },
+  coverLink: { minHeight: 32, justifyContent: 'center' },
   more: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   actions: { marginTop: 8 },
 }));
