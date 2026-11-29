@@ -426,3 +426,32 @@ export function combineBudgets(name: string, spent: Paise, children: readonly So
   const status = budgeted.map((c) => c.status ?? 'ok').sort((a, b) => ATTENTION[a] - ATTENTION[b])[0]!;
   return { name, spent, limit: paise(budgeted.reduce((sum, c) => sum + c.limit!, 0)), status };
 }
+
+/** A sub-category whose budget could cover a sibling's overspend (decision 0041). */
+export interface CoverSource {
+  categoryId: string;
+  /** What's left this month: its budget, carries included, minus what it spent. Zero or less has nothing to give. */
+  room: Paise;
+  /** The budget set for the month, before carries: the most it can give, so its own budget never goes below zero. */
+  base: Paise;
+}
+
+/**
+ * BUD-6 (decision 0041): how a sub-category's overspend could be covered
+ * from its siblings' leftovers in the same month. Takes from the sibling with
+ * the most left first, never more than it has left or than its own budget,
+ * and never more than the overspend. Empty when nothing can be covered.
+ */
+export function coverPlan(over: Paise, sources: readonly CoverSource[]): { categoryId: string; amount: Paise }[] {
+  let needed = Math.max(0, over);
+  const plan: { categoryId: string; amount: Paise }[] = [];
+  const ordered = [...sources].sort((a, b) => b.room - a.room || a.categoryId.localeCompare(b.categoryId));
+  for (const source of ordered) {
+    if (needed <= 0) break;
+    const take = Math.min(needed, Math.max(0, source.room), Math.max(0, source.base));
+    if (take <= 0) continue;
+    plan.push({ categoryId: source.categoryId, amount: paise(take) });
+    needed -= take;
+  }
+  return plan;
+}

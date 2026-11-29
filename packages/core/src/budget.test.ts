@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { paise } from './money';
-import { OVERALL, daysInMonth, runningTotals, spentThrough, standout, addMonths, breakdown, budgetPace, budgetSettings, budgetTotal, countedBudgets, effectiveBudgets, rollUp, suggestBudget, suggestionStep, sortBudgets, combineBudgets, withCarries, carryQuestions, absorbDebts, debtClearsBy, type CarryDebt } from './budget';
+import { OVERALL, daysInMonth, runningTotals, spentThrough, standout, addMonths, breakdown, budgetPace, budgetSettings, budgetTotal, countedBudgets, effectiveBudgets, rollUp, suggestBudget, suggestionStep, sortBudgets, combineBudgets, withCarries, carryQuestions, absorbDebts, debtClearsBy, coverPlan, type CarryDebt } from './budget';
 
 describe('effectiveBudgets', () => {
   const rows = [
@@ -319,5 +319,32 @@ describe('runningTotals, spentThrough and standout (decision 0038)', () => {
     expect(found?.without).toBe(5309 - 2765);
     expect(standout([at(1, 100), at(2, 100), at(3, 100), at(4, 100), at(5, 100)])).toBeNull();
     expect(standout([at(1, 500)])).toBeNull();
+  });
+});
+
+describe('coverPlan', () => {
+  const source = (categoryId: string, room: number, base = 1_000_000) => ({ categoryId, room: paise(room), base: paise(base) });
+
+  it('covers an overspend from the sibling with the most left first', () => {
+    expect(coverPlan(paise(600_000), [source('snacks', 100_000), source('groceries', 300_000)])).toEqual([
+      { categoryId: 'groceries', amount: 300_000 },
+      { categoryId: 'snacks', amount: 100_000 },
+    ]);
+  });
+
+  it('never takes more than the overspend', () => {
+    expect(coverPlan(paise(50_000), [source('groceries', 300_000)])).toEqual([{ categoryId: 'groceries', amount: 50_000 }]);
+  });
+
+  it('skips siblings with nothing left', () => {
+    expect(coverPlan(paise(50_000), [source('a', 0), source('b', -20_000)])).toEqual([]);
+  });
+
+  it("never takes a sibling's own budget below zero when its room came from a carry", () => {
+    expect(coverPlan(paise(500_000), [source('groceries', 400_000, 150_000)])).toEqual([{ categoryId: 'groceries', amount: 150_000 }]);
+  });
+
+  it('has nothing to cover when not over', () => {
+    expect(coverPlan(paise(0), [source('groceries', 300_000)])).toEqual([]);
   });
 });
