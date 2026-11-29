@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
-import { addMonths, type MonthKey, type Paise } from '@money-plant/core';
+import { addMonths, paise, type MonthKey, type Paise } from '@money-plant/core';
 import { BudgetSheet } from '@/components/budget-sheet';
 import { formatDate, formatMonth, formatAmount as rupees } from '@/components/format';
 import { roundingText } from '@/components/budget-sheet';
@@ -12,7 +12,7 @@ import { aiReviewFor, type AiReview } from '@/lib/ai-review';
 import { requestNotificationPermission } from '@/lib/notifications';
 import { acceptSuggestion, ignoreSuggestion, lastMonth, monthReview, type MonthReview, type ReviewOverspend, type ReviewSuggestion } from '@/lib/review';
 import { useIsAdmin } from '@/lib/admin';
-import { answerCarries, spreadText, type CarryChoice } from '@/lib/budgets';
+import { answerCarries, coverNames, coverOverspend, spreadText, type CarryChoice } from '@/lib/budgets';
 import { SpreadSheet } from '@/components/spread-sheet';
 import { useLedger } from '@/lib/use-ledger';
 
@@ -379,13 +379,21 @@ function CarrySection({ carries, month, onChanged }: { carries: CarryChoice[]; m
         </View>
       )}
       {carries.map((c) => (
-        <CarryCard key={c.category.id} choice={c} month={month} busy={busy} onAnswer={(leave, spread) => run(answerCarries([c], leave, spread))} />
+        <CarryCard
+          key={c.category.id}
+          choice={c}
+          month={month}
+          busy={busy}
+          onAnswer={(leave, spread) => run(answerCarries([c], leave, spread))}
+          onCover={() => c.cover && run(coverOverspend(c.cover))}
+        />
       ))}
     </>
   );
 }
 
-function CarryCard({ choice: c, month, busy, onAnswer }: { choice: CarryChoice; month: MonthKey; busy: boolean; onAnswer: (leave: boolean, spread: number | null) => void }) {
+function CarryCard(props: { choice: CarryChoice; month: MonthKey; busy: boolean; onAnswer: (leave: boolean, spread: number | null) => void; onCover: () => void }) {
+  const { choice: c, month, busy, onAnswer } = props;
   const colors = useColors();
   const styles = useStyles();
   const [changing, setChanging] = useState(false);
@@ -419,6 +427,17 @@ function CarryCard({ choice: c, month, busy, onAnswer }: { choice: CarryChoice; 
           </Pressable>
         )}
       </View>
+      {asking && c.cover && (
+        <View style={styles.cover}>
+          <Text style={styles.meta}>
+            {coverNames(c.cover)} {c.cover.from.length === 1 ? 'has' : 'have'} money left in {monthName(month)}. Cover {c.cover.total < size ? `${rupees(c.cover.total)} of it` : 'it'} there first
+            {c.cover.total < size ? `, then decide on the other ${rupees(paise(size - c.cover.total))}` : ''}?
+          </Text>
+          <View style={[styles.choices, styles.flush]}>
+            <Choice label={`Cover ${rupees(c.cover.total)} from ${coverNames(c.cover)}`} onPress={() => !busy && props.onCover()} />
+          </View>
+        </View>
+      )}
       {asking ? (
         <View style={styles.choices}>
           <Choice
@@ -498,6 +517,8 @@ const useStyles = makeStyles((colors) => ({
   subhead: { fontSize: 12, fontWeight: '600', color: colors.muted, paddingLeft: 46, marginTop: 2 },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingLeft: 46 },
   carryAll: { flexDirection: 'row' },
+  cover: { gap: 8, paddingLeft: 46 },
+  flush: { paddingLeft: 0 },
   how: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 4 },
   answer: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 46 },
   answerText: { fontSize: 13, color: colors.secondary, flex: 1 },
