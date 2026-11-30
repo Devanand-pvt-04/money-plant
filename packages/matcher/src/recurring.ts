@@ -10,6 +10,7 @@ import {
 } from '@money-plant/core';
 import { normaliseMerchant } from '@money-plant/categoriser';
 import type { ParsedPreDebit, ParsedTransaction } from '@money-plant/parser';
+import { GENERIC_PAYEE } from '@money-plant/parser';
 import type { LedgerPosting, LedgerTransaction } from './types';
 
 /** A recurring payment the user tracks: an autopay, EMI, rent or subscription (REC-1 to REC-4). */
@@ -163,6 +164,8 @@ export function settleRecurring(item: RecurringPayment, debits: readonly Debit[]
       nextDue: nextOccurrence(next.nextDue, next.cadence, next.anchorDay),
       lastPaidAt: best.occurredAt,
       lastTransactionId: best.transactionId,
+      // Decision 0042: a payment an older notice saved as "Autopay" takes the debit's payee.
+      ...(isGenericName(next) && best.merchant && !GENERIC_PAYEE.test(best.merchant) ? { name: best.label ?? best.merchant, merchant: best.merchant } : {}),
     };
   }
 }
@@ -246,6 +249,10 @@ export function applyPreDebit(
   const match =
     (notice.mandateRef ? live.find((item) => item.mandateRef === notice.mandateRef) : undefined) ??
     (merchant ? live.find((item) => payeeMatches(item, { vpa: null, merchant })) : undefined) ??
+    // An older notice read the mandate word as the payee ("autopay"): the same account and amount is that payment.
+    (merchant !== null && accountId !== null
+      ? live.find((item) => isGenericName(item) && item.accountId === accountId && amountClose(item.amount, notice.amount))
+      : undefined) ??
     // No payee printed: the same account and amount is the best guess.
     (merchant === null && accountId !== null
       ? live.find((item) => item.accountId === accountId && amountClose(item.amount, notice.amount))
@@ -258,6 +265,7 @@ export function applyPreDebit(
         ...match,
         nextDue: notice.dueDate,
         amount: notice.amount,
+        ...(isGenericName(match) && notice.payee ? { name: notice.payee, merchant } : {}),
         mandateRef: match.mandateRef ?? notice.mandateRef,
         accountId: match.accountId ?? accountId,
         // The bank confirmed it is live; a suggestion becomes a tracked payment.
@@ -284,6 +292,11 @@ export function applyPreDebit(
       lastTransactionId: null,
     },
   };
+}
+
+/** A payment named after the mandate itself ("Autopay"), before notices named the payee. */
+function isGenericName(item: Pick<RecurringPayment, 'name' | 'merchant'>): boolean {
+  return GENERIC_PAYEE.test(item.name.trim()) && (item.merchant === null || GENERIC_PAYEE.test(item.merchant));
 }
 
 /** Where a payment stands on `today`, for lists and reminders. */
