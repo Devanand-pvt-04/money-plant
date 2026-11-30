@@ -1,6 +1,7 @@
 import {
   addMonths,
   overspends,
+  reviewOpensAt,
   paise,
   reviewSuggestions,
   suggestionStep,
@@ -17,6 +18,7 @@ import { carryChoices, categoryBreakdown, currentMonth, incomeThisMonth, monthOv
 import type { CategoryNode } from './categories';
 import { kvGet, kvSet } from './kv';
 import { notifyAt } from './notifications';
+import { reviewEarly } from './review-window';
 
 /** Payees and entries shown under each overspend. */
 const CAUSES = 3;
@@ -148,19 +150,24 @@ export const REVIEW_HOUR = 9;
 
 /**
  * BUD-4: a notification at 9 am on the 1st that this month's review is
- * ready. Scheduled again on every refresh, under one id, so it always
+ * ready, or with an early start (decision 0043) when it opens on the last
+ * evening. Scheduled again on every refresh, under one id, so it always
  * points at the month that is ending.
  */
 export async function scheduleMonthReview(): Promise<void> {
   const month = currentMonth();
   const [year, index] = [Number(month.slice(0, 4)), Number(month.slice(5)) - 1];
   const name = formatMonth(month).split(' ')[0]!;
+  const early = reviewEarly();
   await notifyAt({
     id: 'month-review',
     channel: 'budgets',
-    at: new Date(year, index + 1, 1, REVIEW_HOUR, 0, 0),
-    title: `Your ${name} review is ready`,
-    body: 'See what went over and why, carry leftovers into the new month, and budget changes.',
+    at: early === 0 ? new Date(year, index + 1, 1, REVIEW_HOUR, 0, 0) : reviewOpensAt(month, early),
+    title: early === 0 ? `Your ${name} review is ready` : `Your ${name} review is open`,
+    body:
+      early === 0
+        ? 'See what went over and why, carry leftovers into the new month, and budget changes.'
+        : `Choose what to carry now, or close ${name} once your entries are in to get the whole review tonight.`,
     data: { url: `/month-review?month=${month}` },
   });
 }

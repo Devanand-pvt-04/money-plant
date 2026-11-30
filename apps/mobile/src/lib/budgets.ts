@@ -22,7 +22,12 @@ import {
   withCarries,
   absorbDebts,
   debtClearsBy,
+  resettleCarry,
+  resettleCover,
+  reviewWindowOpen,
   type CarryDebt,
+  type CoverLine,
+  type CoverRecord,
   type MonthKey,
   type BudgetSetting,
   type CurrencyCode,
@@ -45,6 +50,7 @@ import { kvGet, kvSet } from './kv';
 import { listTransactions } from './ledger';
 import { listRecurring } from './recurring';
 import { notify } from './notifications';
+import { addChangeNotes, reviewEarly } from './review-window';
 
 const now = () => new Date().toISOString();
 
@@ -333,7 +339,7 @@ export interface CarryChoice {
   into: MonthKey;
   /** What it would carry now: left over (positive) or over (negative). */
   amount: Paise;
-  /** What the user chose, fixed when they answered: the carried amount, 0 to leave it, null not yet. */
+  /** What the user chose: the carried amount (it follows the month's numbers while asked, decision 0043), 0 to leave it, null not yet. */
   answer: Paise | null;
   /** For an overspend taken off: null as needed, else equal parts over that many months. */
   spread: number | null;
@@ -347,7 +353,8 @@ export interface CarryChoice {
  */
 export async function carryChoices(from: MonthKey, loaded: { from?: MonthOverview; into?: MonthOverview } = {}): Promise<CarryChoice[]> {
   const into = addMonths(from, 1);
-  if (into !== currentMonth()) return [];
+  // Decision 0043: also for this month in its last hours, when the user chose to start the review early.
+  if (into !== currentMonth() && !(from === currentMonth() && reviewWindowOpen(from, new Date(), reviewEarly()))) return [];
   const [before, after] = await Promise.all([loaded.from ?? monthOverview(from), loaded.into ?? monthOverview(into)]);
   const counted = (o: MonthOverview) => o.lines.filter((l) => l.limit !== null && !l.category!.system);
   const limits = new Map(counted(before).map((l) => [l.category!.id, l.limit!]));
@@ -767,3 +774,134 @@ export async function checkPaceAlerts(): Promise<void> {
   }
 }
 
+
+const coversKey = (month: MonthKey) => `review.covers.${month}`;
+
+async function readCovers(month: MonthKey): Promise<CoverRecord[]> {
+  try {
+    return JSON.parse((await kvGet(coversKey(month))) ?? '[]') as CoverRecord[];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * BUD-6 (decision 0043): a cover chosen in the month review. Covers as
+ * coverOverspend does, and remembers each budget from before the cover, so
+ * settleReviewChoices can work it out again when the month changes. Covering
+ * the same sub-category again keeps the budgets from before the first cover.
+ */
+export async function coverFromReview(option: CoverOption): Promise<void> {
+  const records = await readCovers(option.month);
+  const earlier = records.find((r) => r.categoryId === option.category.id);
+  const from = [...(earlier?.from ?? [])];
+  for (const f of option.from) if (!from.some((e) => e.categoryId === f.category.id)) from.push({ categoryId: f.category.id, base: f.base });
+  const record: CoverRecord = { categoryId: option.category.id, base: earlier?.base ?? option.base, from };
+  await kvSet(coversKey(option.month), JSON.stringify([...records.filter((r) => r !== earlier), record]));
+  await coverOverspend(option);
+}
+
+/** Works the remembered covers out again; true when a budget changed. */
+async function settleCovers(month: MonthKey, notes: Record<string, string>): Promise<boolean> {
+  const records = await readCovers(month);
+  if (records.length === 0) return false;
+  const overview = await monthOverview(month);
+  const unit = 10 ** currencyInfo(homeCurrency()).decimals;
+  const lineOf = (id: string) => overview.lines.find((l) => l.category?.id === id);
+  const asCover = (l: BudgetLine | undefined): CoverLine | null =>
+    l && l.limit !== null && l.setting.limit !== null ? { spent: l.spent, limit: l.limit, setting: l.setting.limit } : null;
+  const kept: CoverRecord[] = [];
+  let changed = false;
+  for (const record of records) {
+    const targetLine = lineOf(record.categoryId);
+    const target = asCover(targetLine);
+    if (!target) continue;
+    const siblings = new Map<string, CoverLine>();
+    for (const f of record.from) {
+      const line = asCover(lineOf(f.categoryId));
+      if (line) siblings.set(f.categoryId, line);
+    }
+    const plan = resettleCover(record, target, siblings, unit);
+    const total = plan.reduce((sum, p) => sum + p.amount, 0);
+    const gaveBefore = target.setting - record.base;
+    const same = record.from.every((f) => {
+      const s = siblings.get(f.categoryId);
+      return !s || f.base - s.setting === (plan.find((p) => p.categoryId === f.categoryId)?.amount ?? 0);
+    });
+    if (total > 0) kept.push(record);
+    if (same && total === gaveBefore) continue;
+    await setBudget(month, record.categoryId, paise(record.base + total));
+    for (const f of record.from) {
+      if (!siblings.has(f.categoryId)) continue;
+      await setBudget(month, f.categoryId, paise(f.base - (plan.find((p) => p.categoryId === f.categoryId)?.amount ?? 0)));
+    }
+    const names = record.from.map((f) => lineOf(f.categoryId)?.category?.name).filter(Boolean).join(', ');
+    notes[record.categoryId] =
+      total === 0
+        ? `${targetLine!.category!.name} no longer needs covering from ${names}, so their budgets are back`
+        : `${targetLine!.category!.name} cover from ${names}: ${rupees(paise(gaveBefore))} → ${rupees(paise(total))}`;
+    changed = true;
+  }
+  await kvSet(coversKey(month), JSON.stringify(kept));
+  return changed;
+}
+
+/** Works answered carries out again from the month's numbers now; true when one changed. */
+async function settleCarries(from: MonthKey, notes: Record<string, string>): Promise<boolean> {
+  const into = addMonths(from, 1);
+  const db = await getDb();
+  const answers = [...carryAnswers(carryRowsAll(db), into).values()].filter((r) => r.amountPaise !== 0 && r.stoppedFrom === null);
+  if (answers.length === 0) return false;
+  const overview = await monthOverview(from);
+  const questions = new Map((await carryChoices(from, { from: overview })).map((c) => [c.category.id, c.amount]));
+  const nameOf = (id: string) => overview.lines.find((l) => l.category?.id === id)?.category?.name ?? 'A category';
+  const bump = { dirty: 1, rev: sql`${budgetCarries.rev} + 1` };
+  let changed = false;
+  for (const row of answers) {
+    const result = resettleCarry(paise(row.amountPaise), questions.get(row.categoryAccountId) ?? null);
+    if (result === 'keep') continue;
+    const name = nameOf(row.categoryAccountId);
+    const was = rupees(paise(Math.abs(row.amountPaise)));
+    if (result === 'reopen') {
+      db.update(budgetCarries).set({ deletedAt: now(), ...bump }).where(eq(budgetCarries.id, row.id)).run();
+      notes[row.categoryAccountId] = `${name}: the ${was} ${row.amountPaise > 0 ? 'carried' : 'taken off'} no longer fits, so it's asked again`;
+    } else {
+      db.update(budgetCarries).set({ amountPaise: result.amount, ...bump }).where(eq(budgetCarries.id, row.id)).run();
+      notes[row.categoryAccountId] = `${name} ${row.amountPaise > 0 ? 'carried' : 'taken off'}: ${was} → ${rupees(paise(Math.abs(result.amount)))}`;
+    }
+    changed = true;
+  }
+  return changed;
+}
+
+let settling: Promise<void> | null = null;
+
+/**
+ * BUD-5, BUD-6 (decision 0043): carries and review covers are rules, not
+ * fixed amounts. While a month's questions are open (its last hours when the
+ * review opens early, then the whole next month), each answered carry and
+ * each cover chosen in its review is worked out again from the month's
+ * numbers, and what moved is noted for the Budgets tab. Runs after a sync,
+ * so every phone settles on the same entries.
+ */
+export function settleReviewChoices(): Promise<void> {
+  settling ??= (async () => {
+    try {
+      const month = currentMonth();
+      const months = [addMonths(month, -1)];
+      if (reviewWindowOpen(month, new Date(), reviewEarly())) months.push(month);
+      let changed = false;
+      for (const from of months) {
+        const notes: Record<string, string> = {};
+        // Covers first: they change the leftovers the carries follow.
+        if (await settleCovers(from, notes)) changed = true;
+        if (await settleCarries(from, notes)) changed = true;
+        if (Object.keys(notes).length > 0) await addChangeNotes(from, notes);
+      }
+      if (changed) notifyLedgerChange();
+    } finally {
+      settling = null;
+    }
+  })();
+  return settling;
+}

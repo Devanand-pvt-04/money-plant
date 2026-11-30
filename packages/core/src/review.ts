@@ -1,5 +1,5 @@
 import { paise, type Paise } from './money';
-import { suggestBudget } from './budget';
+import { addMonths, suggestBudget, type MonthKey } from './budget';
 
 /** One budgetable category in a month review (BUD-4). */
 export interface ReviewLine {
@@ -147,4 +147,20 @@ export interface MonthReviewWriteUp {
 /** Paise to whole rupees for the facts, rounded half away from zero. */
 export function wholeRupees(amount: Paise): number {
   return Math.sign(amount) * Math.round(Math.abs(amount) / 100);
+}
+
+/** BUD-4 (decision 0043): how many hours before the month ends its review can open: 0 is "on the 1st". */
+export const REVIEW_EARLY_CHOICES = [0, 1, 2] as const;
+export type ReviewEarly = (typeof REVIEW_EARLY_CHOICES)[number];
+
+/** BUD-4: when a month's review opens, on the phone's clock: midnight at the month's end, less `hoursEarly`. */
+export function reviewOpensAt(month: MonthKey, hoursEarly: number): Date {
+  const [year, m] = addMonths(month, 1).split('-').map(Number) as [number, number];
+  const end = new Date(year, m - 1, 1);
+  return new Date(end.getTime() - hoursEarly * 3_600_000);
+}
+
+/** BUD-4: whether `month`'s review is open at `now`: after the month, or in its last `hoursEarly` hours. */
+export function reviewWindowOpen(month: MonthKey, now: Date, hoursEarly: number): boolean {
+  return now.getTime() >= reviewOpensAt(month, hoursEarly).getTime();
 }
