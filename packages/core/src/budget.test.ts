@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { paise } from './money';
-import { OVERALL, daysInMonth, runningTotals, spentThrough, standout, addMonths, breakdown, budgetPace, budgetSettings, budgetTotal, countedBudgets, effectiveBudgets, rollUp, suggestBudget, suggestionStep, sortBudgets, combineBudgets, withCarries, carryQuestions, absorbDebts, debtClearsBy, coverPlan, type CarryDebt } from './budget';
+import { OVERALL, daysInMonth, runningTotals, spentThrough, standout, addMonths, breakdown, budgetPace, budgetSettings, budgetTotal, countedBudgets, effectiveBudgets, rollUp, suggestBudget, suggestionStep, sortBudgets, combineBudgets, withCarries, carryQuestions, absorbDebts, debtClearsBy, coverPlan, resettleCarry, resettleCover, type CarryDebt } from './budget';
 
 describe('effectiveBudgets', () => {
   const rows = [
@@ -346,5 +346,51 @@ describe('coverPlan', () => {
 
   it('has nothing to cover when not over', () => {
     expect(coverPlan(paise(0), [source('groceries', 300_000)])).toEqual([]);
+  });
+});
+
+describe('resettleCarry', () => {
+  it('keeps "Leave it" whatever happens', () => {
+    expect(resettleCarry(paise(0), paise(-5_000))).toBe('keep');
+  });
+
+  it('follows a leftover that changed', () => {
+    expect(resettleCarry(paise(85_000), paise(50_100))).toEqual({ amount: 50_100 });
+    expect(resettleCarry(paise(-120_000), paise(-154_900))).toEqual({ amount: -154_900 });
+  });
+
+  it('keeps an answer whose amount still matches', () => {
+    expect(resettleCarry(paise(85_000), paise(85_000))).toBe('keep');
+  });
+
+  it('asks again when a leftover became an overspend, or nothing is left to carry', () => {
+    expect(resettleCarry(paise(85_000), paise(-1_000))).toBe('reopen');
+    expect(resettleCarry(paise(85_000), paise(0))).toBe('reopen');
+    expect(resettleCarry(paise(85_000), null)).toBe('reopen');
+  });
+});
+
+describe('resettleCover', () => {
+  // Food budget 5,000 went 1,200 over; Shopping (budget 4,000, spent 2,000) covered it: Food 6,200, Shopping 2,800.
+  const record = { categoryId: 'food', base: paise(500_000), from: [{ categoryId: 'shopping', base: paise(400_000) }] };
+  const shopping = (spent: number) => new Map([['shopping', { spent: paise(spent), limit: paise(280_000), setting: paise(280_000) }]]);
+  const food = (spent: number) => ({ spent: paise(spent), limit: paise(620_000), setting: paise(620_000) });
+
+  it('stays the same when nothing changed', () => {
+    expect(resettleCover(record, food(620_000), shopping(200_000), 100)).toEqual([{ categoryId: 'shopping', amount: 120_000 }]);
+  });
+
+  it('grows when a late entry takes the sub-category further over', () => {
+    expect(resettleCover(record, food(654_900), shopping(200_000), 100)).toEqual([{ categoryId: 'shopping', amount: 154_900 }]);
+  });
+
+  it('shrinks after a refund, and is empty once it is not over', () => {
+    expect(resettleCover(record, food(550_000), shopping(200_000), 100)).toEqual([{ categoryId: 'shopping', amount: 50_000 }]);
+    expect(resettleCover(record, food(480_000), shopping(200_000), 100)).toEqual([]);
+  });
+
+  it('gives only what the sibling still has left', () => {
+    // Shopping spent 3,700 of its 4,000 after the cover: only 300 to give.
+    expect(resettleCover(record, food(620_000), shopping(370_000), 100)).toEqual([{ categoryId: 'shopping', amount: 30_000 }]);
   });
 });

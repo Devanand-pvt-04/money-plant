@@ -15,6 +15,16 @@ import { fetchLatestUpdate, restartToUpdate, runningVersion, updatesOn, type Upd
 import { setThemePreference, useThemePreference, type ThemePreference } from '@/lib/theme';
 import { setRoundSummaries, useRoundSummaries } from '@/lib/rounding';
 import { useIsAdmin } from '@/lib/admin';
+import { setReviewEarly, useReviewEarly } from '@/lib/review-window';
+import { scheduleMonthReview } from '@/lib/review';
+import type { ReviewEarly } from '@money-plant/core';
+
+/** Decision 0043: when the month review opens. */
+const REVIEW_STARTS: { key: ReviewEarly; label: string }[] = [
+  { key: 0, label: 'On the 1st' },
+  { key: 1, label: '1 hr early' },
+  { key: 2, label: '2 hrs early' },
+];
 
 const THEMES: { key: ThemePreference; label: string }[] = [
   { key: 'system', label: 'Phone' },
@@ -29,6 +39,7 @@ export default function Settings() {
   const me = useMe();
   const theme = useThemePreference();
   const rounded = useRoundSummaries();
+  const reviewEarly = useReviewEarly();
   const lock = useLockSetting();
   const admin = useIsAdmin();
   const [hidden, setHidden] = useState<boolean | null>(null);
@@ -81,6 +92,36 @@ export default function Settings() {
             <Text style={styles.meta}>Totals, balances and charts in whole rupees. Entries and splits keep their paise.</Text>
           </View>
           <Switch value={rounded} onValueChange={setRoundSummaries} />
+        </View>
+        <View style={[styles.divided, styles.stack]}>
+          <View style={styles.row}>
+            <Feather name="file-text" size={18} color={colors.muted} />
+            <View style={styles.grow}>
+              <Text style={styles.name}>Month review</Text>
+              <Text style={styles.meta}>
+                {reviewEarly === 0
+                  ? 'Opens at midnight, with a reminder at 9 am on the 1st.'
+                  : `Opens at ${reviewEarly === 1 ? '11' : '10'} pm on the last day, so you can choose what to carry, or close the month early once your entries are in.`}
+              </Text>
+            </View>
+          </View>
+          <View style={[styles.segment, styles.segmentFull]}>
+            {REVIEW_STARTS.map((r) => (
+              <Pressable
+                key={r.key}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: reviewEarly === r.key }}
+                onPress={() => {
+                  if (reviewEarly === r.key) return;
+                  setReviewEarly(r.key);
+                  scheduleMonthReview().catch(() => {});
+                }}
+                style={[styles.segmentItem, styles.segmentWide, reviewEarly === r.key && styles.segmentOn]}
+              >
+                <Text style={[styles.segmentText, reviewEarly === r.key && styles.segmentTextOn]}>{r.label}</Text>
+              </Pressable>
+            ))}
+          </View>
         </View>
         <View style={[styles.row, styles.divided]}>
           <Feather name="lock" size={18} color={colors.muted} />
@@ -248,6 +289,9 @@ const useStyles = makeStyles((colors) => ({
   edit: { fontSize: 14, fontWeight: '600', color: colors.primary },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 16, paddingVertical: 10 },
   divided: { borderTopWidth: 1, borderTopColor: colors.divider },
+  stack: { paddingBottom: 12 },
+  segmentFull: { marginHorizontal: 16 },
+  segmentWide: { flex: 1, alignItems: 'center' },
   pressed: { backgroundColor: colors.pressed },
   grow: { flex: 1, minWidth: 0 },
   name: { fontSize: 15, fontWeight: '500', color: colors.text },

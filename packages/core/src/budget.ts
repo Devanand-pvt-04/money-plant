@@ -455,3 +455,57 @@ export function coverPlan(over: Paise, sources: readonly CoverSource[]): { categ
   }
   return plan;
 }
+
+/**
+ * BUD-5 (decision 0043): an answered carry follows its month's numbers while
+ * its question is open. "Leave it" (0) stays; otherwise the amount becomes
+ * what the month now leaves or went over by. When that is nothing, or a
+ * leftover turned into an overspend (or the reverse), the answer no longer
+ * fits and the question is asked again.
+ */
+export function resettleCarry(answer: Paise, now: Paise | null): 'keep' | 'reopen' | { amount: Paise } {
+  if (answer === 0) return 'keep';
+  if (now === null || now === 0 || Math.sign(now) !== Math.sign(answer)) return 'reopen';
+  return now === answer ? 'keep' : { amount: now };
+}
+
+/** BUD-6 (decision 0043): a cover chosen in the month review, as remembered: each budget for the month before the cover. */
+export interface CoverRecord {
+  categoryId: string;
+  base: Paise;
+  from: { categoryId: string; base: Paise }[];
+}
+
+/** A budget's month as it stands now, for re-working a cover. */
+export interface CoverLine {
+  spent: Paise;
+  /** The budget that counts this month, carries included. */
+  limit: Paise;
+  /** The budget set for the month, before carries: after a cover, its override. */
+  setting: Paise;
+}
+
+/**
+ * BUD-6 (decision 0043): works a remembered cover out again from the month's
+ * numbers now. Takes the cover back off every budget, then plans it again
+ * from the same siblings (coverPlan), so it grows when the sub-category went
+ * further over, shrinks after a refund, and is empty once it isn't over.
+ * `unit` keeps each sibling's own budget above zero, as when it was offered.
+ */
+export function resettleCover(
+  record: CoverRecord,
+  target: CoverLine,
+  siblings: ReadonlyMap<string, CoverLine>,
+  unit: number,
+): { categoryId: string; amount: Paise }[] {
+  const given = target.setting - record.base;
+  const over = paise(target.spent - (target.limit - given));
+  const sources: CoverSource[] = [];
+  for (const f of record.from) {
+    const s = siblings.get(f.categoryId);
+    if (!s) continue;
+    const gave = f.base - s.setting;
+    sources.push({ categoryId: f.categoryId, room: paise(s.limit + gave - s.spent), base: paise(Math.max(0, f.base - unit)) });
+  }
+  return coverPlan(over, sources);
+}

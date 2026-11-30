@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { paise } from './money';
-import { overspends, reviewSuggestions, wholeRupees, type ReviewLine } from './review';
+import { overspends, reviewOpensAt, reviewSuggestions, reviewWindowOpen, wholeRupees, type ReviewLine } from './review';
 
 const r = (rupees: number) => paise(rupees * 100);
 const line = (over: Partial<ReviewLine> & { categoryId: string }): ReviewLine => ({
@@ -77,5 +77,26 @@ describe('wholeRupees', () => {
     expect(wholeRupees(paise(1_234_550))).toBe(12_346);
     expect(wholeRupees(paise(-1_234_550))).toBe(-12_346);
     expect(wholeRupees(paise(49))).toBe(0);
+  });
+});
+
+describe('reviewOpensAt', () => {
+  it('opens at midnight after the month, or hours before it', () => {
+    expect(reviewOpensAt('2026-11', 0)).toEqual(new Date(2026, 11, 1, 0, 0));
+    expect(reviewOpensAt('2026-11', 2)).toEqual(new Date(2026, 10, 30, 22, 0));
+    expect(reviewOpensAt('2026-12', 1)).toEqual(new Date(2026, 11, 31, 23, 0));
+  });
+});
+
+describe('reviewWindowOpen', () => {
+  it('is open in the last hours only when the user chose to start early', () => {
+    const evening = new Date(2026, 10, 30, 22, 30);
+    expect(reviewWindowOpen('2026-11', evening, 2)).toBe(true);
+    expect(reviewWindowOpen('2026-11', evening, 1)).toBe(false);
+    expect(reviewWindowOpen('2026-11', evening, 0)).toBe(false);
+  });
+
+  it('is open for any month that has ended', () => {
+    expect(reviewWindowOpen('2026-10', new Date(2026, 10, 30, 12, 0), 0)).toBe(true);
   });
 });

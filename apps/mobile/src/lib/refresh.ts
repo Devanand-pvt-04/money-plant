@@ -8,6 +8,7 @@ import { refreshFunds } from './funds';
 import { refreshDemat } from './demat';
 import { refreshRecurring } from './recurring';
 import { scheduleMonthReview } from './review';
+import { settleReviewChoices } from './budgets';
 import { syncNow } from './sync';
 import { hasSmsPermission, isSmsReaderAvailable } from '../../modules/sms-reader';
 
@@ -52,6 +53,8 @@ export function refreshAll(): Promise<void> {
       categoriseWithAi().catch(reportBackground('ai-categorise'));
       // BUD-4, decision 0012: last month's AI write-up, queued once the month ends.
       refreshAiReview().catch(reportBackground('ai-review'));
+      // BUD-5, BUD-6 (decision 0043): answered carries and review covers follow the month's synced numbers.
+      if (syncError === null) await settleReviewChoices().catch(reportBackground('review-choices'));
       if (syncError !== null) throw syncError;
     } finally {
       running = null;
