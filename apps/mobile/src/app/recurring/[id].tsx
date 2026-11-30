@@ -25,7 +25,7 @@ import { Button, Card, Chip, Chips, ErrorText, Field, MoneyCard, figures, useCol
 import { categoryNames } from '@/lib/categories';
 import { homeCurrency } from '@/lib/home-currency';
 import { getTransaction, listAccountBalances, type AccountBalance } from '@/lib/ledger';
-import { closeOccurrence, deleteRecurring, dueLabel, getRecurring, saveRecurring, setRecurringStatus, today } from '@/lib/recurring';
+import { PAYS_INTO_TYPES, closeOccurrence, deleteRecurring, dueLabel, getRecurring, saveRecurring, setRecurringStatus, today } from '@/lib/recurring';
 import { errorText } from '@/lib/errors';
 
 const ORIGIN_LABELS: Record<RecurringPayment['origin'], string> = {
@@ -105,6 +105,15 @@ export default function RecurringDetail() {
       }
     })();
   }, [id, from, isNew]);
+
+  // Decision 0042: what the payment goes into, an investment or a spending category.
+  const investments = accounts.filter((b) => (PAYS_INTO_TYPES as readonly string[]).includes(b.account.type));
+  const investment = investments.find((b) => b.account.id === categoryId) ?? null;
+  const goesInto = (id: string | null) => {
+    if (!id) return 'Not set';
+    const into = investments.find((b) => b.account.id === id);
+    return into ? `${into.account.name} · ${into.typeLabel}` : (names.get(id) ?? 'Category');
+  };
 
   // In the paying account's currency; with no account, the payment's own, else the home currency (decision 0017).
   const currency = accounts.find((b) => b.account.id === accountId)?.currency ?? (accountId === null ? item?.currency : undefined) ?? homeCurrency();
@@ -192,7 +201,7 @@ export default function RecurringDetail() {
         <Card>
           <DetailRow label="Paid from" value={accountName ?? 'Not sure'} first onPress={() => setEditing(true)} />
           <DetailRow label="Payee in bank SMS" value={item.vpa ?? item.merchant ?? 'None'} onPress={() => setEditing(true)} />
-          <DetailRow label="Category" value={item.categoryId ? (names.get(item.categoryId) ?? 'Category') : 'None'} onPress={() => setEditing(true)} />
+          <DetailRow label="Goes into" value={goesInto(item.categoryId)} onPress={() => setEditing(true)} />
           <DetailRow
             label={ORIGIN_LABELS[item.origin]}
             value={item.lastPaidAt ? `Last paid ${formatDateTime(item.lastPaidAt)}` : 'Not seen paid yet'}
@@ -234,11 +243,31 @@ export default function RecurringDetail() {
       />
       <Text style={styles.hint}>A debit to this payee within 3 days of the due date, and within 10% of the amount, marks it paid.</Text>
 
-      <Text style={styles.label}>Category</Text>
+      <Text style={styles.label}>Goes into</Text>
+      {investments.length > 0 && (
+        <>
+          <Text style={styles.subLabel}>Investments and savings</Text>
+          <Chips>
+            {investments.map((b) => (
+              <Chip key={b.account.id} label={b.account.name} selected={categoryId === b.account.id} onPress={() => setCategoryId(b.account.id)} />
+            ))}
+          </Chips>
+          <Text style={styles.subLabel}>Spending category</Text>
+        </>
+      )}
       <Chips>
-        <Chip label={categoryId ? (names.get(categoryId) ?? 'Category') : 'None'} selected={categoryId !== null} onPress={() => setPicking(true)} />
+        <Chip
+          label={categoryId && !investment ? (names.get(categoryId) ?? 'Category') : 'Pick a category'}
+          selected={categoryId !== null && !investment}
+          onPress={() => setPicking(true)}
+        />
         {categoryId && <Chip label="Clear" selected={false} onPress={() => setCategoryId(null)} />}
       </Chips>
+      <Text style={styles.hint}>
+        {investment
+          ? `Each payment counts as money moved into ${investment.account.name}, not spending.`
+          : 'An RD, PPF or fund SIP you track is linked by itself when its payee and amount fit. Not listed? Add it first, then pick it here.'}
+      </Text>
 
       {error && <ErrorText>{error}</ErrorText>}
       <View style={styles.actions}>
@@ -310,6 +339,7 @@ const useStyles = makeStyles((colors) => ({
   detailLabel: { fontSize: 12, color: colors.muted },
   detailValue: { fontSize: 15, fontWeight: '500', color: colors.text, marginTop: 2 },
   label: { fontSize: 13, color: colors.muted, marginBottom: 6, marginTop: 16 },
+  subLabel: { fontSize: 12, color: colors.muted, marginBottom: 6, marginTop: 4 },
   date: { marginTop: 16 },
   hint: { fontSize: 12, color: colors.muted, marginTop: 6, lineHeight: 17 },
   actions: { marginTop: 24, gap: 10 },
