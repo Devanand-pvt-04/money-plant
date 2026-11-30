@@ -12,7 +12,9 @@ import { aiReviewFor, type AiReview } from '@/lib/ai-review';
 import { requestNotificationPermission } from '@/lib/notifications';
 import { acceptSuggestion, ignoreSuggestion, lastMonth, monthReview, type MonthReview, type ReviewOverspend, type ReviewSuggestion } from '@/lib/review';
 import { useIsAdmin } from '@/lib/admin';
-import { answerCarries, coverNames, coverOverspend, spreadText, type CarryChoice } from '@/lib/budgets';
+import { answerCarries, coverFromReview, coverNames, currentMonth, spreadText, type CarryChoice } from '@/lib/budgets';
+import { aiEnabled } from '@/lib/ai-settings';
+import { closeMonth, closedAt, reopenMonth, reviewOpenEarly } from '@/lib/review-window';
 import { SpreadSheet } from '@/components/spread-sheet';
 import { useLedger } from '@/lib/use-ledger';
 
@@ -30,7 +32,11 @@ export default function MonthReviewScreen() {
   const styles = useStyles();
   const params = useLocalSearchParams<{ month?: string }>();
   const [month, setMonth] = useState<MonthKey>(params.month ?? lastMonth());
-  const { data, reload } = useLedger(() => monthReview(month), null as MonthReview | null);
+  const { data: loaded, reload } = useLedger(
+    async () => ({ review: await monthReview(month), closed: await closedAt(month), aiOn: await aiEnabled() }),
+    null as { review: MonthReview; closed: string | null; aiOn: boolean } | null,
+  );
+  const data = loaded?.review ?? null;
   const [editing, setEditing] = useState<ReviewSuggestion | null>(null);
   useEffect(() => {
     reload();
@@ -38,7 +44,9 @@ export default function MonthReviewScreen() {
 
   const ai = useAiReview(data && data.month === month ? data : null);
 
-  const latest = month >= lastMonth();
+  // Decision 0043: this month's review can be opened in its last hours when the user starts early.
+  const latest = month >= (reviewOpenEarly(currentMonth()) ? currentMonth() : lastMonth());
+  const early = reviewOpenEarly(month);
   return (
     <>
       <Stack.Screen options={{ title: `${monthName(month)} review` }} />
@@ -59,7 +67,16 @@ export default function MonthReviewScreen() {
             <Feather name="chevron-right" size={22} color={colors.text} />
           </Pressable>
         </View>
+        {data && data.month === month && early && <EarlyNote month={month} closed={loaded!.closed} />}
+        {data && data.month === month && early && !loaded!.closed && loaded!.aiOn && data.spent + data.income !== 0 && (
+          <View style={styles.aiWaiting}>
+            <Text style={styles.meta}>
+              The AI write-up is written once {monthName(month)} is closed: at midnight, or now if you tap "I'm done with {monthName(month)}" below.
+            </Text>
+          </View>
+        )}
         {data && data.month === month && <Body review={data} ai={ai} onEdit={setEditing} onIgnored={reload} />}
+        {data && data.month === month && early && !loaded!.closed && <CloseButton month={month} />}
       </ScrollView>
       <BudgetSheet
         visible={editing !== null}
@@ -188,6 +205,55 @@ function Body({ review, ai, onEdit, onIgnored }: { review: MonthReview; ai: AiRe
         </Text>
       )}
     </>
+  );
+}
+
+/** Decision 0043: says the month is still open, or when the user closed it, with Reopen. */
+function EarlyNote({ month, closed }: { month: MonthKey; closed: string | null }) {
+  const styles = useStyles();
+  const name = monthName(month);
+  if (!closed) {
+    return (
+      <View style={[styles.note, styles.noteOpen]}>
+        <Text style={styles.noteOpenText}>
+          <Text style={styles.bold}>Open early.</Text> Entries can still come in until midnight. What you choose below follows {name}'s numbers, so a late entry updates it.
+        </Text>
+      </View>
+    );
+  }
+  const time = new Date(closed).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return (
+    <View style={[styles.note, styles.noteClosed, styles.row]}>
+      <Text style={[styles.noteClosedText, styles.grow]}>
+        <Text style={styles.bold}>You closed {name} at {time}.</Text> If anything else comes in for {name}, your carries and covers update by themselves.
+      </Text>
+      <Pressable accessibilityRole="button" hitSlop={8} onPress={() => void reopenMonth(month)}>
+        <Text style={styles.link}>Reopen</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+/** Decision 0043: "I'm done with November": the AI write-up is asked for now instead of at midnight. */
+function CloseButton({ month }: { month: MonthKey }) {
+  const styles = useStyles();
+  const [busy, setBusy] = useState(false);
+  const name = monthName(month);
+  return (
+    <View style={styles.close}>
+      <Pressable
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={() => {
+          setBusy(true);
+          void closeMonth(month).finally(() => setBusy(false));
+        }}
+        style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
+      >
+        <Text style={styles.closeText}>{busy ? 'Closing…' : `I'm done with ${name}`}</Text>
+      </Pressable>
+      <Text style={[styles.meta, styles.centre]}>Closes {name} now: the AI write-up is written tonight. A late entry still updates your carries and covers.</Text>
+    </View>
   );
 }
 
@@ -371,7 +437,7 @@ function CarrySection({ carries, month, onChanged }: { carries: CarryChoice[]; m
     <>
       <SectionTitle>Leftovers and overspends</SectionTitle>
       <Text style={styles.meta}>
-        Carry what was left in {monthName(month)} into {into}'s budget, or take what went over off it. The amount is fixed when you choose. An overspend bigger than a month's budget keeps coming off the months after until it's cleared.
+        Carry what was left in {monthName(month)} into {into}'s budget, or take what went over off it. Until {into} ends, the amount follows {monthName(month)}'s numbers, so a late entry updates it. An overspend bigger than a month's budget keeps coming off the months after until it's cleared.
       </Text>
       {open.length > 1 && (
         <View style={styles.carryAll}>
@@ -385,7 +451,7 @@ function CarrySection({ carries, month, onChanged }: { carries: CarryChoice[]; m
           month={month}
           busy={busy}
           onAnswer={(leave, spread) => run(answerCarries([c], leave, spread))}
-          onCover={() => c.cover && run(coverOverspend(c.cover))}
+          onCover={() => c.cover && run(coverFromReview(c.cover))}
         />
       ))}
     </>
@@ -528,6 +594,17 @@ const useStyles = makeStyles((colors) => ({
   choiceText: { fontSize: 13, fontWeight: '600', color: colors.text },
   choiceTextPrimary: { color: colors.onInk },
   meta: { fontSize: 13, color: colors.muted, lineHeight: 19 },
+  centre: { textAlign: 'center' },
+  bold: { fontWeight: '700' },
+  note: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 12, gap: 10 },
+  noteOpen: { backgroundColor: colors.warningSurface },
+  noteOpenText: { fontSize: 13, color: colors.warning, lineHeight: 19 },
+  noteClosed: { backgroundColor: colors.primarySurface },
+  noteClosedText: { fontSize: 13, color: colors.text, lineHeight: 19 },
+  aiWaiting: { padding: 14, borderRadius: 16, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.border },
+  close: { gap: 8, marginTop: 12 },
+  closeButton: { minHeight: 50, borderRadius: 14, backgroundColor: colors.ink, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  closeText: { fontSize: 15, fontWeight: '700', color: colors.onInk },
   ai: { padding: 14, borderRadius: 16, borderWidth: 1, borderColor: colors.border, gap: 6 },
   aiLabel: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   aiLabelText: { fontSize: 12, fontWeight: '600', color: colors.muted },
