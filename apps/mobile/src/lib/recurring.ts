@@ -1,6 +1,6 @@
 import * as Crypto from 'expo-crypto';
 import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
-import { addDays, dateKey, daysBetween, nextOccurrence, paise, startOfDate, type CurrencyCode, type DateKey, type Paise } from '@money-plant/core';
+import { addDays, autopayTarget, dateKey, daysBetween, nextOccurrence, paise, startOfDate, type CurrencyCode, type DateKey, type Paise } from '@money-plant/core';
 import { accounts, recurring, transactions, type LocalRecurring } from '@money-plant/db-schema';
 import {
   applyPreDebit,
@@ -15,11 +15,13 @@ import {
   type RecurringPayment,
 } from '@money-plant/matcher';
 import { normaliseMerchant } from '@money-plant/categoriser';
-import type { ParsedPreDebit } from '@money-plant/parser';
+import { GENERIC_PAYEE, type ParsedPreDebit } from '@money-plant/parser';
 import { formatAmount } from '@/components/format';
 import { homeCurrency } from './home-currency';
 import { ownedAccountIds } from './categories';
 import { getDb } from './db';
+import { listDeposits } from './deposits';
+import { listHoldings, toTransfer } from './funds';
 import { notifyLedgerChange } from './events';
 import { listAccountBalances, type AccountBalance } from './ledger';
 import { loadTransactions } from './ledger-store';
@@ -184,6 +186,63 @@ export async function closeOccurrence(id: string, how: 'paid' | 'skipped'): Prom
   await refreshRecurring();
 }
 
+/** Accounts money is saved or invested in: a recurring payment into one "goes into" it (decision 0042). */
+export const PAYS_INTO_TYPES = ['mutual_fund', 'fd', 'rd', 'stock', 'nps', 'savings_scheme'] as const;
+
+async function paysIntoAccounts(): Promise<Set<string>> {
+  const db = await getDb();
+  return new Set(
+    db
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(and(isNull(accounts.deletedAt), inArray(accounts.type, [...PAYS_INTO_TYPES])))
+      .all()
+      .map((a) => a.id),
+  );
+}
+
+/**
+ * Decision 0042: links tracked autopays with nothing chosen to the RD, PPF or
+ * fund their payee and amount fit, so the screen says what they pay into.
+ * Returns how many changed.
+ */
+async function linkAutopays(items: readonly RecurringPayment[]): Promise<number> {
+  const open = items.filter((item) => item.categoryId === null && item.status !== 'declined' && !GENERIC_PAYEE.test(item.name.trim()));
+  if (open.length === 0) return 0;
+  const deposits = (await listDeposits())
+    .filter((d) => d.closedAt === null)
+    .map((d) => ({ accountId: d.accountId, kind: d.kind, amount: paise(d.amountPaise), payee: d.payee, paidFromAccountId: d.paidFromAccountId }));
+  const funds = (await listHoldings()).map((h) => ({ accountId: h.accountId, sipPaise: h.sipPaise === null ? null : paise(h.sipPaise), amc: h.amc }));
+  let changed = 0;
+  for (const item of open) {
+    const target = autopayTarget({ payee: item.name, amount: item.amount, accountId: item.accountId }, deposits, funds);
+    if (!target) continue;
+    await write({ ...item, categoryId: target });
+    changed++;
+  }
+  return changed;
+}
+
+/**
+ * Decision 0042: a debit that paid an autopay going into an investment becomes
+ * money moved into it, not spending, unless the user set the entry's kind.
+ * Deposits and funds often do this themselves; this covers links the user chose.
+ */
+async function moveIntoInvestment(transactionIds: readonly string[], into: string): Promise<number> {
+  if (transactionIds.length === 0) return 0;
+  const db = await getDb();
+  const owned = ownedAccountIds(db);
+  let changed = 0;
+  for (const tx of loadTransactions(db, db.select().from(transactions).where(inArray(transactions.id, [...transactionIds])).all())) {
+    if (tx.kind !== 'expense' || tx.userSetFields.includes('kind') || tx.postings.length !== 2) continue;
+    const leg = tx.postings.find((p) => owned.has(p.accountId) && p.amount < 0);
+    if (!leg || leg.accountId === into) continue;
+    toTransfer(db, tx, leg, [{ accountId: into, amount: paise(-leg.amount) }]);
+    changed++;
+  }
+  return changed;
+}
+
 /** Spending entries from the last HISTORY_DAYS, as debits, plus transfers into funds, deposits and loans (SIPs, RD instalments, EMIs). */
 async function recentDebits(): Promise<Debit[]> {
   const db = await getDb();
@@ -236,12 +295,17 @@ export function refreshRecurring(): Promise<number> {
       let changed = 0;
       // A debit pays one payment only. Payments already settled by it keep it.
       const taken = new Set(items.map((item) => item.lastTransactionId).filter((id): id is string => id !== null));
+      const investments = await paysIntoAccounts();
+      let moved = 0;
       for (const item of items) {
         const { item: settled, paid } = settleRecurring(item, debits, taken);
         if (paid.length === 0) continue;
         await write(settled);
         changed++;
+        if (settled.categoryId && investments.has(settled.categoryId)) moved += await moveIntoInvestment(paid.map((d) => d.transactionId), settled.categoryId);
       }
+      changed += await linkAutopays((await listRecurring()).filter((item) => item.origin === 'pre_debit'));
+      if (moved > 0) notifyLedgerChange();
       const all = await listRecurring();
       const proposals = detectRecurring(debits, all, today());
       const categories = await realCategories(proposals.map((p) => p.categoryId).filter((id): id is string => id !== null));

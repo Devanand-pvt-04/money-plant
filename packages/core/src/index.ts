@@ -18,3 +18,4 @@ export * from './sip-order';
 export * from './owed';
 export * from './card-bill';
 export * from './percent';
+export * from './autopay';
