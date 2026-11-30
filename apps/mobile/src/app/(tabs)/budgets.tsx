@@ -31,6 +31,7 @@ import { kvGet, kvSet } from '@/lib/kv';
 import { requestNotificationPermission } from '@/lib/notifications';
 import { usePullToRefresh } from '@/lib/refresh';
 import { useLedger } from '@/lib/use-ledger';
+import { changeNotes, closedAt, dismissChangeNotes, reviewOpenEarly } from '@/lib/review-window';
 
 const rupees = formatSummary;
 type Segment = 'spending' | 'income';
@@ -39,7 +40,14 @@ async function load(month: MonthKey) {
   const [overview, income] = await Promise.all([monthOverview(month), incomeByCategory(month)]);
   // BUD-5: last month's carry questions still waiting for an answer, only while viewing this month.
   const openCarries = month === currentMonth() ? (await carryChoices(addMonths(month, -1), { into: overview })).filter((c) => c.answer === null).length : 0;
-  return { overview, income, openCarries };
+  // Decision 0043: this month's review in its last hours, and what late entries changed in answered carries and covers.
+  const early = month === currentMonth() && reviewOpenEarly(month);
+  const closed = early ? await closedAt(month) : null;
+  const changes =
+    month === currentMonth()
+      ? (await Promise.all([addMonths(month, -1), month].map(async (m) => ({ month: m, lines: await changeNotes(m), closed: await closedAt(m) })))).filter((c) => c.lines.length > 0)
+      : [];
+  return { overview, income, openCarries, early, closed, changes };
 }
 
 const SORT_KEY = 'budgets.sort';
@@ -98,14 +106,14 @@ export default function Budgets() {
   const [sorting, setSorting] = useState(false);
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const [editing, setEditing] = useState<{ id: string; name: string; start: Paise | null } | null>(null);
-  const { data, reload } = useLedger(() => load(month), null as { overview: MonthOverview; income: { category: CategoryNode; amount: Paise }[]; openCarries: number } | null, 'budgets');
+  const { data, reload } = useLedger(() => load(month), null as Awaited<ReturnType<typeof load>> | null, 'budgets');
   const { refreshing, onRefresh, error } = usePullToRefresh(reload);
   // useLedger reloads on focus and on ledger changes; a different month needs a reload too.
   useEffect(() => {
     reload();
   }, [month, reload]);
   if (!data) return null;
-  const { overview, income, openCarries } = data;
+  const { overview, income, openCarries, early, closed, changes } = data;
 
   const roots = overview.lines.filter((l) => !l.category!.parentId);
   const children = (id: string) => sortBudgets(overview.lines.filter((l) => l.category!.parentId === id), sort, sortable);
@@ -190,6 +198,10 @@ export default function Budgets() {
         {segment === 'spending' ? (
           <>
             <Overall line={overview.overall} outside={overview.outside} month={month} elapsed={overview.elapsed} />
+            {changes.map((c) => (
+              <ChangedCard key={c.month} month={c.month} lines={c.lines} closed={c.closed !== null} />
+            ))}
+            {early && <OpenReviewCard month={month} closed={closed !== null} />}
             {openCarries > 0 && <CarryLink month={addMonths(month, -1)} count={openCarries} />}
             <ReviewLink month={month < currentMonth() ? month : addMonths(month, -1)} />
             <View style={styles.sectionHead}>
@@ -340,6 +352,59 @@ function ReviewLink({ month }: { month: MonthKey }) {
       <Text style={[styles.name, styles.grow]}>{formatMonth(month).split(' ')[0]} review</Text>
       <Feather name="chevron-right" size={18} color={colors.muted} />
     </Pressable>
+  );
+}
+
+/** Decision 0043: this month's review, open in its last hours. */
+function OpenReviewCard({ month, closed }: { month: MonthKey; closed: boolean }) {
+  const colors = useColors();
+  const styles = useStyles();
+  const name = formatMonth(month).split(' ')[0];
+  return (
+    <View style={[styles.card, styles.openReview]}>
+      <View style={styles.row}>
+        <Feather name="file-text" size={18} color={colors.primary} />
+        <Text style={[styles.name, styles.grow]}>{closed ? `You closed ${name}` : `${name} review is open`}</Text>
+      </View>
+      <Text style={styles.meta}>
+        {closed
+          ? 'Your review is ready. A late entry still updates your carries and covers.'
+          : `Look through it now and choose what to carry. If your entries are all in, close ${name} and get the whole review tonight.`}
+      </Text>
+      <View style={styles.openActions}>
+        <Button title="Open the review" onPress={() => router.push(`/month-review?month=${month}`)} />
+      </View>
+    </View>
+  );
+}
+
+/** Decision 0043: what late entries changed in a month's answered carries and covers, until OK. */
+function ChangedCard({ month, lines, closed }: { month: MonthKey; lines: string[]; closed: boolean }) {
+  const colors = useColors();
+  const styles = useStyles();
+  const name = formatMonth(month).split(' ')[0];
+  return (
+    <View style={styles.card}>
+      <View style={styles.row}>
+        <Feather name="alert-circle" size={18} color={colors.warning} />
+        <Text style={[styles.name, styles.grow]}>
+          {name} changed after you {closed ? 'closed it' : 'chose'}
+        </Text>
+      </View>
+      {lines.map((line) => (
+        <Text key={line} style={styles.meta}>
+          {line}
+        </Text>
+      ))}
+      <View style={styles.changedActions}>
+        <Pressable accessibilityRole="button" hitSlop={8} onPress={() => router.push(`/month-review?month=${month}`)}>
+          <Text style={styles.link}>See {name} review</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" hitSlop={8} onPress={() => void dismissChangeNotes(month)}>
+          <Text style={styles.link}>OK</Text>
+        </Pressable>
+      </View>
+    </View>
   );
 }
 
@@ -555,6 +620,9 @@ const useStyles = makeStyles((colors) => ({
   sortOptionText: { flex: 1, fontSize: 15, color: colors.text },
   sectionTitle: { fontSize: 15, fontWeight: '600', color: colors.text },
   link: { fontSize: 13, fontWeight: '600', color: colors.primary },
+  openReview: { backgroundColor: colors.primarySurface, borderColor: colors.primarySurface },
+  openActions: { flexDirection: 'row' },
+  changedActions: { flexDirection: 'row', justifyContent: 'space-between', paddingTop: 4 },
   card: { paddingVertical: 12, paddingHorizontal: 14, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, gap: 8 },
   pressed: { opacity: 0.85 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },

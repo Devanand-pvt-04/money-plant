@@ -5,6 +5,7 @@ import { aiEnabled } from './ai-settings';
 import { currentMonth } from './budgets';
 import { kvGet, kvSet } from './kv';
 import { lastMonth, monthReview, type MonthReview } from './review';
+import { closedAt } from './review-window';
 import { supabase } from './supabase';
 
 /**
@@ -117,7 +118,9 @@ async function queue(month: MonthKey, facts: string): Promise<AiReview> {
 export async function aiReviewFor(review: MonthReview): Promise<AiReview> {
   const month = review.month;
   const empty = review.spent === 0 && review.income === 0;
-  if (empty || month >= currentMonth() || !(await aiEnabled())) return { status: 'off' };
+  if (empty || !(await aiEnabled())) return { status: 'off' };
+  // Decision 0043: this month only once the user has closed it early with "I'm done".
+  if (month >= currentMonth() && !(month === currentMonth() && (await closedAt(month)))) return { status: 'off' };
   const facts = JSON.stringify(reviewFacts(review));
   const stored = await readStored(month);
   if (!stored) return queue(month, facts);
@@ -148,4 +151,6 @@ export async function refreshAiReview(): Promise<void> {
   if (Date.now() - last < CHECK_EVERY_MS) return;
   await kvSet(CHECKED_KEY, String(Date.now()));
   await aiReviewFor(await monthReview(lastMonth()));
+  // Decision 0043: a month closed early gets its write-up before midnight.
+  if (await closedAt(currentMonth())) await aiReviewFor(await monthReview(currentMonth()));
 }
