@@ -32,11 +32,15 @@ const DATE_PATTERNS: readonly RegExp[] = [
   /\b(\d{1,2})[-\s]([A-Za-z]{3})[A-Za-z]*[-\s,]+(\d{2,4})\b/,
 ];
 const PAYEE_PATTERNS: readonly RegExp[] = [
+  // "towards Autopay for SHIVALIK SMALL , UPI Mandate": the payee follows the autopay word (UPI apps' mandates).
+  /\b(?:auto[- ]?pay|e-?mandate|mandate|standing instruction)\s+(?:for|to|towards|in favou?r of)\s+([^\n]+?)(?=\s+(?:on|for|via|as per|under|using|from|with|against|vide|SI|UMN|ref)\b|[.,;(]|$)/i,
   /\b(?:towards|for payment to|payable to|in favou?r of|to merchant|merchant:?)\s+([^\n]+?)(?=\s+(?:on|for|via|as per|under|using|from|with|against|vide|SI|UMN|mandate|ref)\b|[.,;(]|$)/i,
   /\bfor\s+(?!your\b|the\b|standing\b|e-?mandate\b|auto)([^\n]+?)(?=\s+(?:on|via|as per|under|using|from|with|against|vide|SI|UMN|mandate|subscription|ref)\b|[.,;(]|$)/i,
   /\bto\s+(?!be\b|your\b|cancel\b|stop\b|opt\b|avoid\b|ensure\b|maintain\b)([^\n]+?)(?=\s+(?:on|for|via|as per|under|using|from|with|against|vide|SI|UMN|ref)\b|[.,;(]|$)/i,
 ];
-const MANDATE_REF = /\b(?:UMN|SI\s*(?:ID|No\.?|Ref)|Mandate\s*(?:ID|Ref(?:erence)?|No\.?))\s*[:\-]?\s*([A-Za-z0-9@.\-]{5,39}[A-Za-z0-9])/i;
+const MANDATE_REF = /\b(?:UMN|SI\s*(?:ID|No\.?|Ref)|(?:Unique\s+)?Mandate\s*(?:ID|Ref(?:erence)?|Number|No\.?))\s*[:\-]?\s*([A-Za-z0-9@.\-]{5,63}[A-Za-z0-9])/i;
+/** Words a notice uses for the mandate itself, never the payee. */
+export const GENERIC_PAYEE = /^(?:upi\s+)?(?:auto[- ]?pay(?:ment)?|e-?mandate|mandate|standing instruction|si|upi)$/i;
 
 /** Reads a date written as 2026-10-25, 25-10-2026, 25/10/26 or 25-Oct-26, using `now` to place two-digit years. */
 export function extractDate(text: string, now: Date): string | null {
@@ -88,7 +92,7 @@ export function parsePreDebitText(bank: BankId, rawBody: string, now: Date): Par
   for (const pattern of PAYEE_PATTERNS) {
     const match = pattern.exec(body);
     const cleaned = match ? cleanCounterparty(match[1]!) : null;
-    if (cleaned && !/\d{1,2}[-/]\w{2,3}[-/]\d{2,4}/.test(cleaned) && !AMOUNT.test(cleaned)) {
+    if (cleaned && !GENERIC_PAYEE.test(cleaned) && !/\d{1,2}[-/]\w{2,3}[-/]\d{2,4}/.test(cleaned) && !AMOUNT.test(cleaned)) {
       payee = cleaned;
       break;
     }

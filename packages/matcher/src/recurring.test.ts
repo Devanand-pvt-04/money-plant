@@ -147,6 +147,46 @@ describe('applyPreDebit (REC-1)', () => {
   });
 });
 
+describe('applyPreDebit with a UPI app mandate', () => {
+  const now = new Date(2026, 10, 30, 8);
+  const body =
+    'ICICI Bank SAVINGS Account XX234 will be debited for Rs 12000.00 on 01-Dec-26 towards Autopay for SHIVALIK SMALL , UPI Mandate, Unique Mandate Number 0a1b2c3d4e5f60718293a4b5c6d7e8f9@okicici';
+  const notice = parsePreDebitText('icici', body, now)!;
+  const misread: RecurringPayment = {
+    ...netflix,
+    id: 'r9',
+    name: 'Autopay',
+    merchant: 'autopay',
+    vpa: null,
+    amount: paise(1_200_000),
+    accountId: 'icici',
+    nextDue: '2026-12-01',
+    mandateRef: null,
+    origin: 'pre_debit',
+  };
+
+  it('names the payee after "Autopay for" and keeps the mandate number', () => {
+    expect(notice).toMatchObject({ payee: 'SHIVALIK SMALL', mandateRef: '0a1b2c3d4e5f60718293a4b5c6d7e8f9@okicici' });
+  });
+
+  it('renames a payment an older notice saved as "Autopay" instead of adding another', () => {
+    const result = applyPreDebit([misread], notice, 'icici');
+    expect(result).toEqual({
+      update: expect.objectContaining({ id: 'r9', name: 'SHIVALIK SMALL', merchant: 'shivalik small', mandateRef: '0a1b2c3d4e5f60718293a4b5c6d7e8f9@okicici' }),
+    });
+  });
+
+  it('names an "Autopay" payment after the debit that paid it', () => {
+    const paid = { ...debit('2026-12-01', 12_000, { merchant: 'shivalik small', label: 'SHIVALIK SMALL' }), accountId: 'icici' };
+    expect(settleRecurring(misread, [paid]).item).toMatchObject({ name: 'SHIVALIK SMALL', merchant: 'shivalik small', lastTransactionId: paid.transactionId });
+  });
+
+  it('leaves an "Autopay" payment of another amount or account alone', () => {
+    expect(applyPreDebit([{ ...misread, amount: paise(50_000) }], notice, 'icici')).toEqual({ create: expect.objectContaining({ name: 'SHIVALIK SMALL' }) });
+    expect(applyPreDebit([misread], notice, 'hdfc')).toEqual({ create: expect.objectContaining({ name: 'SHIVALIK SMALL' }) });
+  });
+});
+
 describe('debitOf and dueState', () => {
   it('reads an SMS expense as a debit with its UPI ID', () => {
     const tx: LedgerTransaction = {

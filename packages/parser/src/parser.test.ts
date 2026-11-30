@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { identifyBankSender, isBusinessSender, looksLikeMoney, normaliseSender } from './senders';
 import { parseAnySms, parseBankText } from './sms';
-import { cleanCounterparty } from './extract';
+import { cleanCounterparty, extractCounterparty } from './extract';
 import { parseNotification } from './notification';
 import { extractDate, parsePreDebitText } from './predebit';
 
@@ -165,6 +165,14 @@ describe('parsePreDebit', () => {
     expect(parsePreDebitText('hdfc', 'Your HDFC Bank Credit Card ending 5678 statement is ready. Total due Rs.12,400.00. Pay by 05-11-2026.', now)).toBeNull();
     expect(parsePreDebitText('hdfc', 'Rs.649.00 will be debited from your card 5678 on 01-09-2026 towards NETFLIX.', now)).toBeNull();
     expect(parsePreDebitText('hdfc', 'Rs.649.00 debited from your card 5678 on 22-10-2026 towards NETFLIX.', now)).toBeNull();
+  });
+
+  it('reads the payee of a debit worded "towards Autopay for"', () => {
+    expect(extractCounterparty('Rs 12000.00 debited from A/c XX1234 on 01-Dec-26 towards Autopay for SHIVALIK SMALL, UPI Mandate.')).toBe('SHIVALIK SMALL');
+  });
+
+  it('never takes the mandate word for the payee', () => {
+    expect(parsePreDebitText('icici', 'Rs 500 will be debited from A/c XX1234 on 28-10-2026 towards Autopay, UPI Mandate.', now)).toMatchObject({ payee: null });
   });
 
   it('leaves the payee empty when the notice names none', () => {
