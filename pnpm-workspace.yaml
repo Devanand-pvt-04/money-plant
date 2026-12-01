@@ -12,9 +12,12 @@ nodeLinker: hoisted
 
 # Security pass (decision 0016): node-forge comes in through Expo's CLI (build
 # tooling, not the app) and has known flaws before 1.4.1. Drop this once Expo
-# ships a fixed version.
+# ships a fixed version. cross-spawn before 7.1.0 (GHSA-ghv9-86vm-4v8m, Windows
+# batch-file command injection) comes in the same way, through Expo and React
+# Native tooling; 7.1 is a drop-in minor release.
 overrides:
   node-forge: ^1.4.1
+  cross-spawn: ^7.1.0
 
 # picomatch <=4.0.7 (GHSA-fc5q-39xc-vjpf, ReDoS) comes in through Metro and
 # jest-util (build tooling, not the app) and has no fixed release yet. Deva
