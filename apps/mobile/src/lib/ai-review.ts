@@ -71,6 +71,42 @@ export function reviewFacts(review: MonthReview): MonthReviewFacts {
       current: s.current === null ? null : rupees(s.current),
       suggested: rupees(s.suggested),
     })),
+    habits: habitFacts(review),
+  };
+}
+
+/** Top-level categories that moved most against their usual, either way. */
+const VS_USUAL = 4;
+
+/** Decision 0044: the habit numbers the phone works out, so the AI only writes words around them. */
+function habitFacts(review: MonthReview): NonNullable<MonthReviewFacts['habits']> {
+  const h = review.habits;
+  return {
+    entries: h.entries,
+    averageEntry: rupees(h.averageEntry),
+    weekdayDaily: rupees(h.weekdayDaily),
+    weekendDaily: rupees(h.weekendDaily),
+    weekendTimes: h.weekendTimes,
+    small: { under: rupees(h.small.under), count: h.small.count, amount: rupees(h.small.amount), percent: h.small.percent },
+    lateNight: { count: h.lateNight.count, amount: rupees(h.lateNight.amount), percent: h.lateNight.percent },
+    firstHalf: { amount: rupees(h.firstHalf.amount), percent: h.firstHalf.percent },
+    noSpendDays: h.noSpendDays,
+    daysCounted: h.daysCounted,
+    busiestDay: h.busiestDay ? { date: h.busiestDay.date, amount: rupees(h.busiestDay.amount) } : null,
+    busiestWeekday: h.busiestWeekday ? { day: h.busiestWeekday.day, amount: rupees(h.busiestWeekday.amount) } : null,
+    topPlaces: h.topPlaces.map((p) => ({ place: payee(p.place), amount: rupees(p.amount), count: p.count })),
+    keptPercent: review.income > 0 ? Math.round(((review.income - review.spent) / review.income) * 100) : null,
+    vsUsual: review.biggest
+      .filter((b) => b.usual > 0 && b.spent !== b.usual)
+      .map((b) => ({
+        category: b.category.name,
+        spent: rupees(b.spent),
+        usual: rupees(b.usual),
+        change: wholeRupees((b.spent - b.usual) as Paise),
+        percent: Math.round(((b.spent - b.usual) / b.usual) * 100),
+      }))
+      .sort((a, b) => Math.abs(b.change) - Math.abs(a.change))
+      .slice(0, VS_USUAL),
   };
 }
 
@@ -87,9 +123,14 @@ const writeStored = (month: MonthKey, stored: Stored) => kvSet(storeKey(month), 
 function asWriteUp(result: unknown): MonthReviewWriteUp | null {
   const r = result as Partial<MonthReviewWriteUp> | null;
   if (!r || typeof r.summary !== 'string' || !Array.isArray(r.causes)) return null;
+  const strings = (value: unknown) => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : undefined);
   return {
     summary: r.summary,
     causes: r.causes.filter((c) => c && typeof c.category === 'string' && typeof c.text === 'string' && Array.isArray(c.transactionIds)),
+    // Decision 0044: sections from a worker that writes them; a write-up from before has none.
+    habits: Array.isArray(r.habits) ? r.habits.filter((h) => h && typeof h.title === 'string' && typeof h.text === 'string') : undefined,
+    wentWell: strings(r.wentWell),
+    tryNext: strings(r.tryNext),
   };
 }
 
