@@ -150,7 +150,7 @@ export function wholeRupees(amount: Paise): number {
 }
 
 /** BUD-4 (decision 0043): how many hours before the month ends its review can open: 0 is "on the 1st". */
-export const REVIEW_EARLY_CHOICES = [0, 1, 2] as const;
+export const REVIEW_EARLY_CHOICES = [0, 1, 2, 3] as const;
 export type ReviewEarly = (typeof REVIEW_EARLY_CHOICES)[number];
 
 /** BUD-4: when a month's review opens, on the phone's clock: midnight at the month's end, less `hoursEarly`. */

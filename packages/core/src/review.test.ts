@@ -85,12 +85,14 @@ describe('reviewOpensAt', () => {
     expect(reviewOpensAt('2026-11', 0)).toEqual(new Date(2026, 11, 1, 0, 0));
     expect(reviewOpensAt('2026-11', 2)).toEqual(new Date(2026, 10, 30, 22, 0));
     expect(reviewOpensAt('2026-12', 1)).toEqual(new Date(2026, 11, 31, 23, 0));
+    expect(reviewOpensAt('2026-11', 3)).toEqual(new Date(2026, 10, 30, 21, 0));
   });
 });
 
 describe('reviewWindowOpen', () => {
   it('is open in the last hours only when the user chose to start early', () => {
     const evening = new Date(2026, 10, 30, 22, 30);
+    expect(reviewWindowOpen('2026-11', evening, 3)).toBe(true);
     expect(reviewWindowOpen('2026-11', evening, 2)).toBe(true);
     expect(reviewWindowOpen('2026-11', evening, 1)).toBe(false);
     expect(reviewWindowOpen('2026-11', evening, 0)).toBe(false);

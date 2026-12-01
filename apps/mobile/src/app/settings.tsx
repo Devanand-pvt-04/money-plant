@@ -19,11 +19,12 @@ import { setReviewEarly, useReviewEarly } from '@/lib/review-window';
 import { scheduleMonthReview } from '@/lib/review';
 import type { ReviewEarly } from '@money-plant/core';
 
-/** Decision 0043: when the month review opens. */
+/** Decision 0043: when the month review opens, up to 3 hours before the month ends. */
 const REVIEW_STARTS: { key: ReviewEarly; label: string }[] = [
   { key: 0, label: 'On the 1st' },
   { key: 1, label: '1 hr early' },
-  { key: 2, label: '2 hrs early' },
+  { key: 2, label: '2 hrs' },
+  { key: 3, label: '3 hrs' },
 ];
 
 const THEMES: { key: ThemePreference; label: string }[] = [
@@ -101,7 +102,7 @@ export default function Settings() {
               <Text style={styles.meta}>
                 {reviewEarly === 0
                   ? 'Opens at midnight, with a reminder at 9 am on the 1st.'
-                  : `Opens at ${reviewEarly === 1 ? '11' : '10'} pm on the last day, so you can choose what to carry, or close the month early once your entries are in.`}
+                  : `Opens at ${12 - reviewEarly} pm on the last day, so you can choose what to carry, or close the month early once your entries are in.`}
               </Text>
             </View>
           </View>
