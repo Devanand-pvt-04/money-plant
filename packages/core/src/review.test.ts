@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { paise } from './money';
-import { overspends, reviewOpensAt, reviewSuggestions, reviewWindowOpen, wholeRupees, type ReviewLine } from './review';
+import { findOneOffs, overspends, reviewOpensAt, reviewSuggestions, reviewWindowOpen, spendingHabits, stillIgnored, wholeRupees, type ReviewLine } from './review';
 
 const r = (rupees: number) => paise(rupees * 100);
 const line = (over: Partial<ReviewLine> & { categoryId: string }): ReviewLine => ({
@@ -27,10 +27,28 @@ describe('overspends', () => {
 });
 
 describe('reviewSuggestions', () => {
-  it('raises a budget overspent in 2 of the last 3 months to their average', () => {
-    const [s] = reviewSuggestions([line({ categoryId: 'food', limit: r(4000), spent: r(5200), previous: [r(9000), r(3800), r(4600)] })]);
-    // (3800 + 4600 + 5200) / 3 = 4533, rounded up to ₹5,000. The oldest month is not used.
-    expect(s).toEqual({ categoryId: 'food', kind: 'raise', current: r(4000), suggested: r(5000) });
+  it('raises a budget overspent in 2 of the last 3 months to the middle month, to the nearest ₹100', () => {
+    const [s] = reviewSuggestions([line({ categoryId: 'food', limit: r(4000), spent: r(5230), previous: [r(9000), r(3810), r(4620)] })]);
+    // The middle of 3,810, 4,620 and 5,230 is 4,620: ₹4,600. The oldest month is not used.
+    expect(s).toEqual({
+      categoryId: 'food',
+      kind: 'raise',
+      current: r(4000),
+      suggested: r(4600),
+      lean: r(3800),
+      roomy: r(5200),
+      months: [r(3810), r(4620), r(5230)],
+      oneOffs: [],
+    });
+  });
+
+  it('leaves one-offs out of the amount and names them', () => {
+    const oneOff = { transactionId: 't', place: 'Croma', amount: r(4999), occurredAt: '2026-10-12T10:00:00Z', monthIndex: 1 };
+    const [s] = reviewSuggestions([line({ categoryId: 'gadgets', limit: r(2500), spent: r(3000), previous: [r(0), r(2800), r(7700)], oneOffs: [oneOff] })]);
+    // Without it: 2,800, 2,701 and 3,000, so the middle is 2,800.
+    expect(s!.suggested).toBe(r(2800));
+    expect(s!.months).toEqual([r(2800), r(7700), r(3000)]);
+    expect(s!.oneOffs).toEqual([oneOff]);
   });
 
   it('leaves a budget alone when only one month went over', () => {
@@ -39,7 +57,7 @@ describe('reviewSuggestions', () => {
 
   it('lowers a budget that stayed well under in every month', () => {
     const [s] = reviewSuggestions([line({ categoryId: 'fun', limit: r(5000), spent: r(1200), previous: [r(0), r(2000), r(1500)] })]);
-    expect(s).toEqual({ categoryId: 'fun', kind: 'lower', current: r(5000), suggested: r(2000) });
+    expect([s!.kind, s!.suggested, s!.lean, s!.roomy]).toEqual(['lower', r(1500), r(1200), r(2000)]);
   });
 
   it('offers budgets only to categories that can start one and spend enough, largest 3', () => {
@@ -69,6 +87,56 @@ describe('reviewSuggestions', () => {
 
   it('suggests nothing for a month with no spending', () => {
     expect(reviewSuggestions([line({ categoryId: 'x', limit: r(1000) })])).toEqual([]);
+  });
+});
+
+describe('findOneOffs', () => {
+  const e = (id: string, place: string, rupees: number, monthIndex = 0) => ({ transactionId: id, place, amount: r(rupees), occurredAt: '2026-10-01T10:00:00Z', monthIndex });
+  it('finds a large entry whose place never comes close again', () => {
+    const entries = [e('1', 'Amazon', 400), e('2', 'Amazon', 650), e('3', 'Myntra', 900), e('4', 'Croma', 4999, 1), e('5', 'Amazon', 500, 2), e('6', 'Myntra', 700, 2)];
+    expect(findOneOffs(entries).map((o) => o.transactionId)).toEqual(['4']);
+  });
+
+  it('keeps a large entry that repeats, and needs 5 entries', () => {
+    expect(findOneOffs([e('1', 'Rent', 100), e('2', 'Rent', 100), e('3', 'x', 100), e('4', 'Landlord', 9000), e('5', 'Landlord', 9000, 1)])).toEqual([]);
+    expect(findOneOffs([e('1', 'a', 100), e('2', 'b', 100), e('3', 'Croma', 5000)])).toEqual([]);
+  });
+
+  it('ignores entries under the minimum', () => {
+    expect(findOneOffs([e('1', 'a', 100), e('2', 'b', 120), e('3', 'c', 90), e('4', 'd', 110), e('5', 'Dinner', 1200)])).toEqual([]);
+  });
+});
+
+describe('stillIgnored', () => {
+  it('stays under Ignored in its own month and hides later unless the amount moved by more than 10%', () => {
+    expect(stillIgnored({ amount: r(9200), month: '2026-11' }, { suggested: r(9900) }, '2026-11')).toBe('here');
+    expect(stillIgnored({ amount: r(9200), month: '2026-11' }, { suggested: r(9900) }, '2026-12')).toBe('hidden');
+    expect(stillIgnored({ amount: r(9200), month: '2026-11' }, { suggested: r(10200) }, '2026-12')).toBe('ask');
+    expect(stillIgnored({ amount: r(9200), month: null }, { suggested: r(9200) }, '2026-12')).toBe('hidden');
+  });
+});
+
+describe('spendingHabits', () => {
+  // 2026-11-07 and 08 are a Saturday and a Sunday.
+  const days = ['2026-11-06', '2026-11-07', '2026-11-08', '2026-11-09', '2026-11-20'];
+  const i = (date: string, rupees: number, place = 'Swiggy', hour = 13) => ({ date, amount: r(rupees), place, hour });
+  const habits = spendingHabits([i('2026-11-06', 200), i('2026-11-07', 3000, 'Myntra'), i('2026-11-08', 250, 'Swiggy', 23), i('2026-11-20', 600, 'Zepto'), i('2026-10-30', 999)], days);
+
+  it('compares weekend days with weekdays', () => {
+    expect(habits.weekdayDaily).toBe(paise(26_667));
+    expect(habits.weekendDaily).toBe(r(1625));
+    expect(habits.weekendTimes).toBe(6.1);
+  });
+
+  it('counts small and late payments, no-spend days and the busiest day', () => {
+    expect(habits.small).toEqual({ under: r(300), count: 2, amount: r(450), percent: 11 });
+    expect(habits.lateNight).toEqual({ count: 1, amount: r(250), percent: 6 });
+    expect(habits.noSpendDays).toBe(1);
+    expect(habits.busiestDay).toEqual({ date: '2026-11-07', amount: r(3000) });
+    expect(habits.busiestWeekday).toEqual({ day: 'Saturday', amount: r(3000) });
+    expect(habits.firstHalf.percent).toBe(85);
+    expect(habits.topPlaces[0]).toEqual({ place: 'Myntra', amount: r(3000), count: 1 });
+    expect(habits.entries).toBe(4);
   });
 });
 

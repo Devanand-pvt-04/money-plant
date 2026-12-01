@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Model } from '../ollama';
-import { checkReview, quotedFigures, runMonthReview } from './month-review';
+import { checkReview, quotedFigures, quotedPercents, runMonthReview } from './month-review';
 import { SAMPLE_FACTS } from './month-review-sample';
 
 const good = {
@@ -9,6 +9,12 @@ const good = {
     { category: 'Food', text: 'Swiggy took ₹6,100 over 14 orders, and one Meghana Foods bill was ₹2,300.', transactionIds: ['6f1c2b1e-0000-4000-8000-000000000001'] },
     { category: 'Shopping', text: 'An Amazon order of ₹5,499.', transactionIds: ['6f1c2b1e-0000-4000-8000-000000000004'] },
   ],
+  habits: [
+    { title: 'Weekends cost more', text: 'You spent ₹3,120 a day on weekends against ₹1,450 on weekdays, 2.2 times as much.' },
+    { title: 'Small payments add up', text: '41 payments under ₹300 came to ₹6,350, 11% of your spending.' },
+  ],
+  wentWell: ['You kept 39% of what came in.'],
+  tryNext: ['Keep Swiggy orders near your usual Food spend of ₹9,600.'],
 };
 
 describe('quotedFigures', () => {
@@ -17,10 +23,35 @@ describe('quotedFigures', () => {
   });
 });
 
+describe('quotedPercents', () => {
+  it('reads percents', () => {
+    expect(quotedPercents('11% of it, and 39 per cent kept')).toEqual([11, 39]);
+  });
+});
+
 describe('checkReview', () => {
   it('keeps an answer that quotes only the facts, rounding allowed', () => {
     expect(checkReview(good, SAMPLE_FACTS)).toEqual(good);
     expect(checkReview({ summary: 'About ₹58k went out.', causes: [] }, SAMPLE_FACTS).summary).toBe('About ₹58k went out.');
+  });
+
+  it('drops section items with a made-up figure or percent, keeping the rest', () => {
+    const result = checkReview(
+      {
+        ...good,
+        habits: [...good.habits, { title: 'Late nights', text: '₹7,777 went out after 10 pm.' }, { title: 'Half', text: 'Half went in the first half, 50%.' }],
+        wentWell: ['You kept 39% of what came in.', 'You kept 45%.'],
+        tryNext: [],
+      },
+      SAMPLE_FACTS,
+    );
+    expect(result.habits).toEqual(good.habits);
+    expect(result.wentWell).toEqual(['You kept 39% of what came in.']);
+    expect(result.tryNext).toEqual([]);
+  });
+
+  it('fails a summary with a made-up percent', () => {
+    expect(() => checkReview({ ...good, summary: 'You kept 80% of your income.' }, SAMPLE_FACTS)).toThrow('figure not in the facts');
   });
 
   it('fails a summary with a made-up figure, so the job is retried', () => {
@@ -43,6 +74,7 @@ describe('checkReview', () => {
       SAMPLE_FACTS,
     );
     expect(result.causes).toEqual([]);
+    expect(result.habits).toEqual([]);
   });
 
   it('runs on the model with the facts as JSON', async () => {

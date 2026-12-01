@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
-import { currencyInfo, formatMoney, paise, parseMoney, suggestionStep, type Paise } from '@money-plant/core';
+import { currencyInfo, formatMoney, paise, parseMoney, REVIEW_STEP, suggestionStep, type Paise } from '@money-plant/core';
 import { formatAmount } from './format';
 import { homeCurrency } from '@/lib/home-currency';
 import { Sheet } from './sheet';
@@ -13,6 +13,12 @@ const plain = (amount: Paise) => formatMoney(amount, homeCurrency(), { symbol: f
 export function roundingText(): string {
   const home = homeCurrency();
   return formatAmount(suggestionStep(home), home);
+}
+
+/** Decision 0044: what month review suggestions round to: ₹100, or a fifth of the first-run step in another currency. */
+export function reviewRoundingText(): string {
+  const home = homeCurrency();
+  return formatAmount(home === 'INR' ? REVIEW_STEP : Math.max(1, suggestionStep(home) / 5), home);
 }
 
 /**
