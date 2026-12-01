@@ -343,6 +343,9 @@ export interface CarryChoice {
   answer: Paise | null;
   /** For an overspend taken off: null as needed, else equal parts over that many months. */
   spread: number | null;
+  /** Decision 0044: the category's budget in `into` before any carry, and its every-month budget, for showing what each choice does. */
+  nextBudget: Paise;
+  everyMonth: Paise;
 }
 
 /**
@@ -368,7 +371,17 @@ export async function carryChoices(from: MonthKey, loaded: { from?: MonthOvervie
   return questions.map((q) => {
     const row = answers.get(q.categoryId);
     const cover = !row && q.amount < 0 ? coverOption(before, q.categoryId, open) : null;
-    return { category: byId.get(q.categoryId)!, cover, into, amount: q.amount, answer: row ? paise(row.amountPaise) : null, spread: row?.spreadMonths ?? null };
+    const setting = after.lines.find((l) => l.category?.id === q.categoryId)?.setting;
+    return {
+      category: byId.get(q.categoryId)!,
+      cover,
+      into,
+      amount: q.amount,
+      answer: row ? paise(row.amountPaise) : null,
+      spread: row?.spreadMonths ?? null,
+      nextBudget: setting?.limit ?? paise(0),
+      everyMonth: setting?.default ?? setting?.limit ?? paise(0),
+    };
   });
 }
 
@@ -736,6 +749,45 @@ export async function categoryBreakdown(month: MonthKey, categoryId: string | nu
     lastMonthByNow,
     stillDue,
   };
+}
+
+/** One spending entry for the month review's suggestions and habits (decision 0044). */
+export interface ReviewItem {
+  transactionId: string;
+  /** The leaf category its posting is on. */
+  categoryId: string;
+  occurredAt: string;
+  /** In the home currency; negative for a refund. */
+  amount: Paise;
+  /** The shop, spellings grouped (decision 0038). */
+  place: string;
+}
+
+/** Every spending posting in `month`, in the home currency, for the month review (decision 0044). */
+export async function reviewItems(month: MonthKey): Promise<ReviewItem[]> {
+  const db = await getDb();
+  const { ids } = await spendingTree();
+  const { start, end } = monthBounds(month);
+  const rows = db
+    .select({
+      transactionId: transactions.id,
+      categoryId: postings.accountId,
+      counterparty: transactions.counterparty,
+      occurredAt: transactions.occurredAt,
+      amount: postings.amountPaise,
+      currency: postings.currency,
+    })
+    .from(postings)
+    .innerJoin(transactions, eq(transactions.id, postings.transactionId))
+    .where(and(isNull(transactions.deletedAt), gte(transactions.occurredAt, start), lt(transactions.occurredAt, end)))
+    .all()
+    .filter((row) => ids.has(row.categoryId));
+  const converter = await homeConverter(rows);
+  const placeOf = groupPlaces(rows.map((r) => r.counterparty));
+  return rows.flatMap(({ currency, counterparty, ...row }) => {
+    const amount = converter.toHome(row.amount, currency, row.occurredAt);
+    return amount === null ? [] : [{ ...row, amount: paise(amount), place: counterparty === null ? '' : placeOf(counterparty).name }];
+  });
 }
 
 /** Money in per top-level income category in a month, sub-categories included, largest first. */
