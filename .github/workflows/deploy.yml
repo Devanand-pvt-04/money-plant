@@ -146,7 +146,7 @@ jobs:
         if: steps.native.outputs.skip != 'true'
       - run: pnpm test
         if: steps.native.outputs.skip != 'true'
-      - uses: expo/expo-github-action@v8
+      - uses: expo/expo-github-action@v9
         if: steps.native.outputs.skip != 'true'
         with:
           eas-version: latest
@@ -181,7 +181,7 @@ jobs:
       # Never build an APK that CI would reject.
       - run: pnpm typecheck
       - run: pnpm test
-      - uses: expo/expo-github-action@v8
+      - uses: expo/expo-github-action@v9
         with:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
