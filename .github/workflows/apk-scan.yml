@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@v7
       # eas-cli reads the app config, which needs the workspace installed.
       - uses: ./.github/actions/setup-workspace
-      - uses: expo/expo-github-action@v8
+      - uses: expo/expo-github-action@v9
         with:
           eas-version: latest
           token: ${{ secrets.EXPO_TOKEN }}
