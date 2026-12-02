@@ -27,6 +27,7 @@ Money Plant is a personal finance app for Deva and friends. It keeps one accurat
 - Free tiers only. Don't add a paid service without asking.
 - Capture is never limited to a fixed list of banks: any business sender's money SMS reaches the general reader (decision 0017). ICICI, HDFC, HSBC and SBI had tuned rules first; PNB followed from a friend's samples. Adding a bank's tuned rules needs anonymised fixtures in `packages/parser/fixtures/<bank>/`.
 - Never add code that moves money. UPI links only hand off to the user's own UPI app.
+- Deva is the sole author. Commits and PRs carry no AI attribution: no `Co-Authored-By` or `Claude-Session` lines, no "Generated with" footers, and commits are authored as Deva.
 
 ## Commands
 
