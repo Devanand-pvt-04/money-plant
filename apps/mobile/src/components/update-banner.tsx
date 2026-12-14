@@ -4,6 +4,7 @@ import * as Updates from 'expo-updates';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { radius, makeStyles } from '@/components/ui';
 import { fetchLatestUpdate, restartToUpdate, updatesOn } from '@/lib/updates';
+import { useWebUpdate } from '@/lib/web-update';
 
 /** Clears the tab bar, so the banner never covers the tabs. */
 const TAB_BAR = 64;
@@ -12,7 +13,8 @@ const TAB_BAR = 64;
  * Checks for an update when the app opens or comes back, downloads it, and
  * offers a restart, instead of the update waiting for the next cold start.
  * "Later" hides it until another update arrives; the update still applies on
- * the next start.
+ * the next start. The web app checks its own way (lib/web-update.web.ts) and
+ * restarts by reloading the page.
  */
 export function UpdateBanner() {
   const styles = useStyles();
@@ -20,6 +22,7 @@ export function UpdateBanner() {
   const insets = useSafeAreaInsets();
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const web = useWebUpdate();
 
   useEffect(() => {
     if (!updatesOn) return;
@@ -30,11 +33,16 @@ export function UpdateBanner() {
     return () => sub.remove();
   }, []);
 
-  const id = downloadedUpdate?.updateId ?? 'pending';
-  if (!updatesOn || !isUpdatePending || dismissed === id) return null;
+  const phone = updatesOn && isUpdatePending;
+  const id = phone ? (downloadedUpdate?.updateId ?? 'pending') : web.id;
+  if (!(phone || web.ready) || dismissed === id) return null;
 
   async function restart() {
     setRestarting(true);
+    if (!phone) {
+      web.apply();
+      return;
+    }
     try {
       await restartToUpdate();
     } catch {

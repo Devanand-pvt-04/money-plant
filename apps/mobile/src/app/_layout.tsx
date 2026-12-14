@@ -20,6 +20,7 @@ import { startedAt, startedFromRestart } from '@/lib/restart-log';
 import { useSession } from '@/lib/session';
 import { followSystemScheme, useScheme } from '@/lib/theme';
 import { restartApp } from '@/lib/updates';
+import { markStarted } from '@/lib/web-update';
 
 watchErrors();
 
@@ -85,6 +86,8 @@ export default function RootLayout() {
     SystemUI.setBackgroundColorAsync(colors.background).catch(() => {});
     return followSystemScheme();
   }, []);
+  // The web page offers a repair if the app never gets this far (decision 0050).
+  useEffect(() => markStarted(), []);
 
   const userId = session?.user.id;
   const consented = useConsent(userId);
