@@ -3,6 +3,10 @@
 A small Python service that reads a CAMS or KFintech CAS PDF with
 [casparser](https://github.com/codereverser/casparser) for the mutual fund import (NW-3), and bank
 statement PDFs with pdfplumber for statement import (CAP-5, `statement.py`), decision 0010.
+Statements that draw their text as pictures (HSBC India) have no text layer; those pages are read
+with Tesseract through `tesserocr`, whose wheel bundles the engine, and the English model in
+`tessdata/eng.traineddata` (tessdata_fast 4.1.0, Apache-2.0), decision 0049. Nothing extra is
+installed on Render.
 Only the `parse-cas` and `parse-statement` edge functions call it; files and passwords are never
 stored, and investor and account holder details are dropped before the response.
 
